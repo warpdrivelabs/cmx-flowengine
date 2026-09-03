@@ -50,7 +50,42 @@ impl PgRuntimeStore {
                 .await
                 .map_err(|e| StoreError::Backend(format!("建表失败:{stmt}, {e}")))?;
         }
+        self.backfill_instance_def_version().await;
         Ok(())
+    }
+
+    /// 存量回填 `cmx_flow_instance.definition_version`（R4.1，幂等可重放）。
+    ///
+    /// 按 200 行分批（对齐 retention 清理的批处理先例，防首升级长事务锁住在线推进），
+    /// 候选子查询**先 JOIN 过滤可回填行**（定义存在且 active_version 非空）——孤儿行
+    /// （定义已删 / DRAFT-only）不进候选集，`affected == 0` ⇔ 真无可回填行，循环自然
+    /// 终止且不会因孤儿占满批窗漏填。并发多副本同时跑：PG 行锁 + 重检 IS NULL 天然幂等。
+    ///
+    /// **尽力而为，失败不阻断启动**：`cmx_flow_definition` 表由 def crate 的 ensure_schema
+    /// 另行创建——首装部署 / 只建运行态表的环境（引擎单测）里该表尚不存在，JOIN 必报错；
+    /// 回填本就是数据修复（NULL 行由读取侧 fallback active 兜底），留待下次重启再试。
+    async fn backfill_instance_def_version(&self) {
+        const SQL: &str = "\
+            UPDATE cmx_flow_instance AS i SET definition_version = d.active_version \
+            FROM cmx_flow_definition AS d \
+            WHERE i.id IN (\
+                SELECT i2.id FROM cmx_flow_instance i2 \
+                JOIN cmx_flow_definition d2 ON i2.definition_key = d2.key \
+                     AND d2.active_version IS NOT NULL \
+                WHERE i2.definition_version IS NULL LIMIT 200) \
+              AND i.definition_key = d.key AND d.active_version IS NOT NULL";
+        loop {
+            match execute_sql(&self.db_id, None, SQL).await {
+                Ok(0) => break,
+                Ok(_) => {}
+                Err(e) => {
+                    // 典型 = def 表尚未创建（首装顺序：运行态表先建）；也含瞬态 DB 抖动——
+                    // 均不阻断启动，下次重放再试。NULL 行由读取侧 fallback active 兜底。
+                    tracing::warn!(error = %e, "回填 definition_version 未执行（定义表未建或 DB 瞬断），下次启动重试");
+                    break;
+                }
+            }
+        }
     }
 
     /// save_snapshot 的事务骨架（技术债 007 乐观锁版）。
@@ -208,10 +243,12 @@ impl RuntimeStore for PgRuntimeStore {
     }
 
     async fn load_snapshot(&self, instance_id: &str) -> StoreResult<InstanceSnapshot> {
-        // 实例（含乐观锁 version，save 时 CAS 比对；system_id 为 005 归属列）。
+        // 实例（含乐观锁 version，save 时 CAS 比对；system_id 为 005 归属列；
+        // definition_version 为 R4.1 pin 列——漏列会让 row_to_instance 静默得 None，pin 整体失效）。
         let inst_sql = format!(
             "SELECT id, definition_key, business_key, state, variables, created_at, updated_at, ended_at, \
-                    org_id, dimensions, parent_instance_id, parent_token_id, parent_node_bpmn_id, version, system_id \
+                    org_id, dimensions, parent_instance_id, parent_token_id, parent_node_bpmn_id, version, system_id, \
+                    definition_version \
              FROM cmx_flow_instance WHERE id = '{}'",
             escape(instance_id)
         );
@@ -458,7 +495,8 @@ impl RuntimeStore for PgRuntimeStore {
     ) -> StoreResult<Vec<cmx_flow_model::ProcessInstance>> {
         let sql = format!(
             "SELECT id, definition_key, business_key, state, variables, created_at, updated_at, ended_at, \
-                    org_id, dimensions, parent_instance_id, parent_token_id, parent_node_bpmn_id, system_id \
+                    org_id, dimensions, parent_instance_id, parent_token_id, parent_node_bpmn_id, system_id, \
+                    definition_version \
              FROM cmx_flow_instance WHERE parent_instance_id = '{}'",
             escape(parent_instance_id)
         );

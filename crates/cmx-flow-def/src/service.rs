@@ -271,6 +271,9 @@ impl<S: DefinitionStore> DefinitionService<S> {
     ///
     /// 返回 (编译成功的定义, 编译失败的诊断)。失败项不阻断其余装载——某个历史定义因编译器
     /// 演进而不再兼容时，跳过并上报，而非整体起不来。
+    ///
+    /// R4.1：编译成功的同时把 `entry.version`（主表 active_version）回填进
+    /// `ProcessDefinition::version`——装载协议要求装载必带版本号（发起时冻结进实例 pin）。
     pub async fn load_published_definitions(
         &self,
     ) -> DefResult<(Vec<ProcessDefinition>, Vec<(String, String)>)> {
@@ -279,7 +282,10 @@ impl<S: DefinitionStore> DefinitionService<S> {
         let mut errors = Vec::new();
         for e in entries {
             match cmx_flow_bpmn::compile(&e.bpmn_xml) {
-                Ok(def) => defs.push(def),
+                Ok(mut def) => {
+                    def.version = Some(e.version);
+                    defs.push(def)
+                }
                 Err(err) => errors.push((format!("{}@v{}", e.key, e.version), err.to_string())),
             }
         }

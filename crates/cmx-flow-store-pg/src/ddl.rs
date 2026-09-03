@@ -300,4 +300,11 @@ pub const DDL_STATEMENTS: &[&str] = &[
     "CREATE UNIQUE INDEX IF NOT EXISTS uq_cmx_flow_incident_inst_node ON cmx_flow_incident (instance_id, node_bpmn_id)",
     "CREATE INDEX IF NOT EXISTS idx_cmx_flow_incident_state ON cmx_flow_incident (state, updated_at)",
     "CREATE INDEX IF NOT EXISTS idx_cmx_flow_incident_def ON cmx_flow_incident (definition_key)",
+    // —— 技术债 006 残余 / R4.1：实例 pin 定义版本列 ——
+    // 发起时冻结该 key 主表 active_version，之后不变——发布/激活新版本不再影响在跑实例。
+    // NULL = 存量回填前的历史行（ensure_schema 尾部分批回填）或定义无 active 版本的孤儿行，
+    // 推进时按 key 取 active 兜底。数据回填不在 DDL_STATEMENTS（需分批循环防长事务），见
+    // store.rs ensure_schema 尾部 backfill_instance_def_version。
+    "ALTER TABLE cmx_flow_instance ADD COLUMN IF NOT EXISTS definition_version INTEGER",
+    "ALTER TABLE cmx_flow_hi_instance ADD COLUMN IF NOT EXISTS definition_version INTEGER",
 ];

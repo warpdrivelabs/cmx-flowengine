@@ -67,6 +67,7 @@ fn snap(id: &str) -> InstanceSnapshot {
             parent_token_id: None,
             parent_node_bpmn_id: None,
             system_id: Some("casit".into()),
+            definition_version: Some(1),
         },
         tokens: vec![],
         tasks: vec![],

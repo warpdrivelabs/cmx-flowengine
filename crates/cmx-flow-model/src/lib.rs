@@ -30,8 +30,9 @@ pub use error::{Error, Result};
 pub use expr::{BuiltinFn, builtin_catalog, eval_condition, eval_value, interpolate, validate_syntax};
 pub use ir::{
     BoundaryError, BoundaryTimer, BusinessRule, CallActivity, CandidateKind, CandidateRef,
-    ErrorStart, FlowNode, MessageCatch, MessageStart, MultiInstance, NodeId, NodeKind,
-    ProcessDefinition, SequenceFlow, ServiceTask, TimerDuration, TimerSpec, UserTask, VarMapping,
+    DefinitionLoader, ErrorStart, FlowNode, MessageCatch, MessageStart, MultiInstance, NodeId,
+    NodeKind, ProcessDefinition, SequenceFlow, ServiceTask, TimerDuration, TimerSpec, UserTask,
+    VarMapping,
 };
 pub use resolver::{AssigneeResolver, ResolveContext, ResolveError, ResolveResult};
 pub use migration::{

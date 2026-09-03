@@ -93,7 +93,7 @@ METHOD | PATH（相对前缀，前缀 = `/api/flow/v1` 或 `/api/flow`）| 说�
 | POST | `/definitions/publish` | `{key, note?, publishedBy?}` | 发布（版本+1，热装载） |
 | POST | `/definitions/versions/list` | `{key}` | 列版本 |
 | POST | `/definitions/versions/activate` | `{key, version}` | 激活版本 |
-| POST | `/definitions/versions/delete` | `{key, version}` | 删版本 |
+| POST | `/definitions/versions/delete` | `{key, version}` | 删版本（R4.1 起在跑实例引用该版本即拒 `DEF_VERSION_REFERENCED`） |
 
 ### 实例（22）
 
@@ -316,6 +316,16 @@ body `{key, version?}`（`version` 缺省看草稿）。`data`：`{key,name,doma
 ### `POST /definitions/publish` — 发布
 
 请求 `{key, note?, publishedBy?}` → `data`：`{key, version, hotLoaded:true, note}`。
+
+> **R4.1 起发布语义（行为变更，2026-09-03）**：**发布/激活新版本不再影响在跑实例**——
+> 实例在发起时刻冻结 `definitionVersion`（该 key 主表当时的 `active_version`），之后
+> 推进、任务表单投影、撤回/退回/跳转均按 pin 版本取定义产物，直至终态；需要让在跑
+> 实例换用新版本须显式走 A9 迁移端点（`POST /instances/validate-migration` +
+> `POST /instances/migrate`，迁移会把 pin 切到目标版本）。删版本受在跑实例引用检查
+> 保护（`DEF_VERSION_REFERENCED`，对齐 `FORM_KEY_REFERENCED` 模式）；删表单绑定的
+> 引用检查覆盖「active + 在跑 pin」全部版本。已办/抄送等**终态**投影按 active 近似
+> （终态实例的 pin 版本不装载，避免装载集合无限膨胀）。历史行为（发布即全量切走在跑
+> 实例）属技术债 006 残余，已随 R4.1 修复。
 
 ### `POST /design/definitions` — 设计器列表
 

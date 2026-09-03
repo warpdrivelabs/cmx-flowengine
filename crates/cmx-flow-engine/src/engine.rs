@@ -21,10 +21,10 @@ use std::sync::Arc;
 use std::sync::RwLock;
 
 use cmx_flow_model::{
-    AssigneeResolver, CandidateKind, CcRecord, DecisionTable, InstanceSnapshot, InstanceState,
-    MessageSubscription, MessageSubscriptionKind, MiScope, NodeKind, ProcessDefinition,
-    ProcessInstance, RuntimeStore, SequenceFlow, Task, TaskCandidate, TaskDelegation, TimerJob,
-    TimerJobKind, TimerSpec, Token, TokenState, UserTask, Variables,
+    AssigneeResolver, CandidateKind, CcRecord, DecisionTable, DefinitionLoader, InstanceSnapshot,
+    InstanceState, MessageSubscription, MessageSubscriptionKind, MiScope, NodeKind,
+    ProcessDefinition, ProcessInstance, RuntimeStore, SequenceFlow, Task, TaskCandidate,
+    TaskDelegation, TimerJob, TimerJobKind, TimerSpec, Token, TokenState, UserTask, Variables,
     decision::evaluate as evaluate_decision, expr::eval_condition,
 };
 use serde_json::{Value, json};
@@ -129,14 +129,29 @@ pub struct StartContext {
     pub parent_node_bpmn_id: Option<String>,
 }
 
+/// 单个 key 的版本化定义注册项（R4.1：实例 pin 定义版本，技术债 006 残余）。
+///
+/// - `active`：主表 active_version 对应的产物——新发起 / 消息启动 / 迁移目标 / has_definition
+///   校验用（`deploy_versioned(promote=true)` 或裸 `deploy` 维护）；
+/// - `pinned`：在跑实例 pin 的历史版本产物（启动装载扩展 + 惰性 loader 维护）——
+///   实例推进按 `instance.definition_version` 从此取，发布新版本不影响在跑实例。
+struct DefEntry {
+    active: Option<ProcessDefinition>,
+    pinned: HashMap<i32, ProcessDefinition>,
+}
+
 pub struct Engine<S: RuntimeStore> {
     store: S,
-    /// 已部署定义。用 `RwLock` 内部可变：`deploy` 取 `&self`，故 `Arc<Engine>` 之后仍可**热装载**
-    /// 新发布的定义（H1：发布即生效，无需重启）。读多写极少，RwLock 合适。
-    definitions: RwLock<HashMap<String, ProcessDefinition>>,
+    /// 已部署定义（版本化：key → active 槽 + pinned 历史版本）。用 `RwLock` 内部可变：
+    /// `deploy*` 取 `&self`，故 `Arc<Engine>` 之后仍可**热装载**新发布的定义（H1：发布即生效，
+    /// 无需重启）。读多写极少，RwLock 合适。
+    definitions: RwLock<HashMap<String, DefEntry>>,
     delegates: DelegateRegistry,
     /// 决策表注册表（A3）：businessRuleTask 按 key 查表求值。RwLock 内部可变，Arc 后仍可注册。
     decisions: RwLock<HashMap<String, DecisionTable>>,
+    /// 定义惰性装载器（R4.1）：在跑实例 pin 的历史版本不在内存时按 (key, version) 回调装载。
+    /// None = 未注入（引擎单测/裸 deploy 场景），miss 直接报 DefinitionNotFound。
+    definition_loader: Option<Arc<dyn DefinitionLoader>>,
     /// 可注入时钟：生产 SystemClock，测试 TestClock（M2.5 定时器可测的关键）。
     clock: Arc<dyn Clock>,
     /// 候选人解析器（M4.1）：把角色/岗位/部门引用解析成真实用户。None = 未注入，
@@ -161,10 +176,17 @@ impl<S: RuntimeStore> Engine<S> {
             definitions: RwLock::new(HashMap::new()),
             delegates: DelegateRegistry::new(),
             decisions: RwLock::new(HashMap::new()),
+            definition_loader: None,
             clock,
             resolver: None,
             subflow_router: None,
         }
+    }
+
+    /// 注入定义惰性装载器（R4.1）。生产在 build_for 装载后注入（持 DefinitionService），
+    /// 测试可用假实现验证 miss 路径。
+    pub fn set_definition_loader(&mut self, loader: Arc<dyn DefinitionLoader>) {
+        self.definition_loader = Some(loader);
     }
 
     /// 注入候选人解析器（M4.1）。生产接 cmx-iam 适配器，测试用假实现。
@@ -291,18 +313,53 @@ impl<S: RuntimeStore> Engine<S> {
         Ok(())
     }
 
-    /// 部署一份流程定义。会做 M1 拓扑子集校验（引擎声明自己支持的形态）。
+    /// 部署一份流程定义（**裸装载**，version 须为 None——compile 产物天然如此）。会做 M1
+    /// 拓扑子集校验（引擎声明自己支持的形态）。
     ///
     /// **取 `&self`**（内部 RwLock）：故 `Arc<Engine>` 包好后仍可热装载新发布的定义（H1）。
-    /// 同 key 覆盖（发布新版即替换运行时定义；已在跑的旧实例按各自快照+其定义 key 继续，
-    /// 因定义按 key 存，覆盖后旧实例读到的是新版——审批场景可接受，实例迁移是后续 B1）。
+    /// 语义：写 active 槽并**清空该 key 的 pinned**（恢复单产物不变量）——裸装载不区分版本，
+    /// 保留旧 pinned 会让 `get_definition_versioned` 取到与 active 不一致的残留产物。
+    /// 生产装载路径（build_for / hot_load_version）一律走 [`Self::deploy_versioned`]；
+    /// 裸 deploy 仅供测试与未版本化场景。
     pub fn deploy(&self, def: ProcessDefinition) -> Result<()> {
         Self::check_topology(&def)?;
-        tracing::info!(key = %def.key, nodes = def.nodes.len(), "部署流程定义");
+        tracing::info!(key = %def.key, nodes = def.nodes.len(), "部署流程定义(裸)");
         self.definitions
             .write()
             .expect("definitions 锁中毒")
-            .insert(def.key.clone(), def);
+            .insert(
+                def.key.clone(),
+                DefEntry { active: Some(def), pinned: HashMap::new() },
+            );
+        Ok(())
+    }
+
+    /// 版本化装载（R4.1 装载协议）：`def.version` 必须为 Some（装载侧按版本快照表回填）。
+    ///
+    /// - 写 `pinned[version]`（在跑实例按 pin 版本取产物）；
+    /// - `promote_active = true`（本版本即主表 active_version——启动装载 active 版本、
+    ///   发布/激活/失效重装走此形态）时同步覆盖 active 槽；
+    /// - `promote_active = false`（纯 pin 历史版本装载——启动装载扩展）不动 active。
+    pub fn deploy_versioned(&self, def: ProcessDefinition, promote_active: bool) -> Result<()> {
+        let Some(version) = def.version else {
+            return Err(Error::UnsupportedTopology(format!(
+                "deploy_versioned 要求 def.version 已回填（key={}）——裸产物请走 deploy",
+                def.key
+            )));
+        };
+        Self::check_topology(&def)?;
+        let mut defs = self.definitions.write().expect("definitions 锁中毒");
+        let entry = defs.entry(def.key.clone()).or_insert_with(|| DefEntry {
+            active: None,
+            pinned: HashMap::new(),
+        });
+        if promote_active {
+            tracing::info!(key = %def.key, version, nodes = def.nodes.len(), "装载流程定义(active)");
+            entry.active = Some(def.clone());
+        } else {
+            tracing::info!(key = %def.key, version, nodes = def.nodes.len(), "装载流程定义(pin)");
+        }
+        entry.pinned.insert(version, def);
         Ok(())
     }
 
@@ -443,22 +500,76 @@ pub async fn start_by_message(
         self.flush_pending_var_changes(snap).await;
     }
 
-    /// 克隆出一份已部署定义（读锁只在克隆期间持有，绝不跨 await）。未部署 → DefinitionNotFound。
-    fn get_definition(&self, key: &str) -> Result<ProcessDefinition> {
+    /// 克隆出该 key 的 **active** 定义产物（读锁只在克隆期间持有，绝不跨 await）。
+    /// 语义：新发起 / 消息启动 / A9 迁移目标 / has_definition 校验。未装载 → DefinitionNotFound。
+    /// 在跑实例推进请走 [`Self::def_for_instance`]（按实例 pin 版本取）。
+    pub fn get_definition(&self, key: &str) -> Result<ProcessDefinition> {
         self.definitions
             .read()
             .expect("definitions 锁中毒")
             .get(key)
-            .cloned()
+            .and_then(|e| e.active.clone())
             .ok_or_else(|| Error::DefinitionNotFound(key.to_string()))
     }
 
-    /// 某 key 是否已部署（读锁瞬时持有）。
+    /// 按实例 pin 版本取定义产物（R4.1 核心：在跑实例不受发布/激活新版本影响）。
+    ///
+    /// - `Some(v)`：先查 `pinned[v]`；miss 且注入了 loader 则惰性装载（装载后驻留），
+    ///   仍 miss → `DefinitionNotFound`（含 key@v 详情）；
+    /// - `None`（存量回填前行 / 裸装载发起）：退 active 槽。
+    ///
+    /// 读锁只覆盖内存快路径的 clone，loader await 在锁外（guard 跨 await 编译不过，双重保险）。
+    pub async fn get_definition_versioned(
+        &self,
+        key: &str,
+        version: Option<i32>,
+    ) -> Result<ProcessDefinition> {
+        let Some(v) = version else {
+            return self.get_definition(key);
+        };
+        let pinned_hit = {
+            let defs = self.definitions.read().expect("definitions 锁中毒");
+            defs.get(key).and_then(|e| e.pinned.get(&v).cloned())
+        };
+        if let Some(def) = pinned_hit {
+            return Ok(def);
+        }
+        // 惰性装载：loader 未注入 / 版本不存在 / 编译失败 → None，不重试
+        // （轮询指纹兜底会随周期对账再次触发装载）。
+        if let Some(loader) = &self.definition_loader
+            && let Some(def) = loader.load(key, v).await
+        {
+            let _ = self.deploy_versioned(def.clone(), false);
+            return Ok(def);
+        }
+        Err(Error::DefinitionNotFound(format!("{key}@v{v}")))
+    }
+
+    /// 实例上下文取定义（16 处推进链路统一入口）：按 `instance.definition_version` pin 取。
+    async fn def_for_instance(&self, instance: &ProcessInstance) -> Result<ProcessDefinition> {
+        self.get_definition_versioned(&instance.definition_key, instance.definition_version)
+            .await
+    }
+
+    /// 某 key 是否已部署（读锁瞬时持有；有 active 产物即视为已部署）。
     fn has_definition(&self, key: &str) -> bool {
         self.definitions
             .read()
             .expect("definitions 锁中毒")
-            .contains_key(key)
+            .get(key)
+            .is_some_and(|e| e.active.is_some())
+    }
+
+    /// 全部 key 的 **active** 定义产物快照（每 key 恰一条）。设计器定义列表 / 待办筛选
+    /// 下拉 / 可发起列表用——R4.1 后注册表含在跑 pin 的历史版本，列表类端点按此方法
+    /// 收敛为每 key 一条 active（版本感知的投影/引用检查才用全集，走 FlowRuntime.definitions）。
+    pub fn active_definitions(&self) -> Vec<ProcessDefinition> {
+        self.definitions
+            .read()
+            .expect("definitions 锁中毒")
+            .values()
+            .filter_map(|e| e.active.clone())
+            .collect()
     }
 
     /// 注册一个 serviceTask delegate。
@@ -503,7 +614,9 @@ pub async fn start_by_message(
     /// M1 拓扑校验：确认定义只用了引擎支持的形态。
     ///
     /// 把「引擎支持哪个子集」这件事显式化，避免运行到一半才发现某节点出边数不合法。
-    fn check_topology(def: &ProcessDefinition) -> Result<()> {
+    /// pub：R4.2 起发布闸（flow-app ensure_publishable_xml）在发布前用它前置拦截
+    /// 「能编译但拓扑违规」的定义（否则版本能发布成功但任何副本装载必失败）。
+    pub fn check_topology(def: &ProcessDefinition) -> Result<()> {
         for node in &def.nodes {
             let out = node.outgoing.len();
             let ok = match &node.kind {
@@ -681,6 +794,9 @@ pub async fn start_by_message(
             parent_node_bpmn_id,
             // 005 系统归属：与实例落库同一事务写入；子流程继承。
             system_id,
+            // R4.1 pin：发起时刻冻结该 key 主表 active_version（装载协议回填在 def.version）。
+            // 裸装载（version=None）发起的实例 pin 退化为 None——推进时按 key 取 active 兜底。
+            definition_version: def.version,
         };
         let token = Token {
             id: Uuid::new_v4().to_string(),
@@ -799,7 +915,7 @@ pub async fn start_by_message(
         parent_token_id: &str,
         node_bpmn: &str,
     ) -> Result<()> {
-        let def = self.get_definition(&parent_snap.instance.definition_key)?;
+        let def = self.def_for_instance(&parent_snap.instance).await?;
         let node = def
             .node_by_bpmn(node_bpmn)
             .ok_or_else(|| Error::IllegalTokenState(format!("节点 {node_bpmn} 不在定义中")))?;
@@ -983,7 +1099,7 @@ pub async fn start_by_message(
         Box::pin(async move {
             let mut parent = self.store.load_snapshot(parent_id).await?;
             let now = self.clock.now();
-            let def = self.get_definition(&parent.instance.definition_key)?;
+            let def = self.def_for_instance(&parent.instance).await?;
 
             // 定位父令牌，必须是 WaitingSubflow。
             let Some(tidx) = parent.tokens.iter().position(|t| t.id == parent_token_id) else {
@@ -1061,7 +1177,7 @@ pub async fn start_by_message(
         variables: Variables,
     ) -> Result<ExecutionResult> {
         let mut snapshot = self.store.load_snapshot(instance_id).await?;
-        let def = self.get_definition(&snapshot.instance.definition_key)?;
+        let def = self.def_for_instance(&snapshot.instance).await?;
 
         // 实例已挂起（A7）：拒绝办结，恢复后方可办理。
         if snapshot.instance.state == InstanceState::Suspended {
@@ -1497,7 +1613,7 @@ pub async fn start_by_message(
         variables: Variables,
     ) -> Result<ExecutionResult> {
         let mut snapshot = self.store.load_snapshot(instance_id).await?;
-        let def = self.get_definition(&snapshot.instance.definition_key)?;
+        let def = self.def_for_instance(&snapshot.instance).await?;
 
         let idx = self.actionable_task_idx(&snapshot, task_id)?;
         let node_bpmn = snapshot.tasks[idx].node_bpmn_id.clone();
@@ -1589,7 +1705,7 @@ pub async fn start_by_message(
         task_id: &str,
     ) -> Result<RejectTargetInfo> {
         let snapshot = self.store.load_snapshot(instance_id).await?;
-        let def = self.get_definition(&snapshot.instance.definition_key)?;
+        let def = self.def_for_instance(&snapshot.instance).await?;
 
         let task = snapshot
             .tasks
@@ -1693,7 +1809,7 @@ pub async fn start_by_message(
         variables: Variables,
     ) -> Result<ExecutionResult> {
         let mut snapshot = self.store.load_snapshot(instance_id).await?;
-        let def = self.get_definition(&snapshot.instance.definition_key)?;
+        let def = self.def_for_instance(&snapshot.instance).await?;
         let now = self.clock.now();
 
         snapshot.instance.variables.merge(variables);
@@ -1838,8 +1954,13 @@ pub async fn start_by_message(
                 }
             }
         }
-        // 实例定义指向目标。
+        // 实例定义指向目标（R4.1：版本同步 pin 到目标定义当前 active——经 update_instance_cas
+        // 落库，迁移后实例按目标版本推进）。
         snapshot.instance.definition_key = plan.target_definition_key.clone();
+        snapshot.instance.definition_version = self
+            .get_definition(&plan.target_definition_key)
+            .ok()
+            .and_then(|d| d.version);
         snapshot.instance.updated_at = now;
         self.store.save_snapshot(&snapshot).await?;
         tracing::info!(
@@ -1891,7 +2012,7 @@ pub async fn start_by_message(
             if snapshot.instance.state != InstanceState::Suspended {
                 return Ok(Self::result_of(&snapshot));
             }
-            let def = self.get_definition(&snapshot.instance.definition_key)?;
+            let def = self.def_for_instance(&snapshot.instance).await?;
             let now = self.clock.now();
             // 级联恢复被级联挂起的子实例。
             let children = self.store.find_child_instances(instance_id).await?;
@@ -1922,7 +2043,7 @@ pub async fn start_by_message(
         reason: Option<&str>,
     ) -> Result<ExecutionResult> {
         let mut snapshot = self.store.load_snapshot(instance_id).await?;
-        let def = self.get_definition(&snapshot.instance.definition_key)?;
+        let def = self.def_for_instance(&snapshot.instance).await?;
         if snapshot.instance.state != InstanceState::Active {
             return Err(Error::TaskNotActionable(format!(
                 "实例 {instance_id} 非活动态，不能跳转"
@@ -2088,7 +2209,7 @@ pub async fn start_by_message(
         };
 
         let mut snapshot = self.store.load_snapshot(&target_iid).await?;
-        let def = self.get_definition(&snapshot.instance.definition_key)?;
+        let def = self.def_for_instance(&snapshot.instance).await?;
         let now = self.clock.now();
 
         // 在该实例里找匹配的 WaitingMessage 令牌，
@@ -2214,7 +2335,7 @@ pub async fn start_by_message(
                 Ok(sn) => sn,
                 Err(_) => continue,
             };
-            let def = match self.get_definition(&snap.instance.definition_key) {
+            let def = match self.def_for_instance(&snap.instance).await {
                 Ok(d) => d,
                 Err(_) => continue,
             };
@@ -2333,7 +2454,7 @@ pub async fn start_by_message(
         reason: Option<&str>,
     ) -> Result<ExecutionResult> {
         let mut snapshot = self.store.load_snapshot(instance_id).await?;
-        let def = self.get_definition(&snapshot.instance.definition_key)?;
+        let def = self.def_for_instance(&snapshot.instance).await?;
         if let Some(deny) = withdraw_denial(&snapshot, &def, by_user) {
             return Err(Error::TaskNotActionable(deny));
         }
@@ -2410,7 +2531,7 @@ pub async fn start_by_message(
         by_user: &str,
     ) -> Result<(bool, Option<String>)> {
         let snapshot = self.store.load_snapshot(instance_id).await?;
-        let def = self.get_definition(&snapshot.instance.definition_key)?;
+        let def = self.def_for_instance(&snapshot.instance).await?;
         match withdraw_denial(&snapshot, &def, by_user) {
             Some(reason) => Ok((false, Some(reason))),
             None => Ok((true, None)),
@@ -2447,7 +2568,7 @@ pub async fn start_by_message(
             if snapshot.instance.state.is_terminal() {
                 continue;
             }
-            let def = self.get_definition(&snapshot.instance.definition_key)?;
+            let def = self.def_for_instance(&snapshot.instance).await?;
 
             let mut any_fired = false;
             for job_id in job_ids {
@@ -3257,7 +3378,7 @@ pub async fn start_by_message(
         // 必须先剔除——否则本段结束的 flush_pending_async_jobs 会把已完成作业重新写回抢占池，
         // 导致 worker 重复领取、delegate 二次执行。
         snapshot.async_jobs.retain(|j| j.id != job_id);
-        let def = self.get_definition(&snapshot.instance.definition_key)?;
+        let def = self.def_for_instance(&snapshot.instance).await?;
         let now = self.clock.now();
         // 先把 worker 写回的变量 merge 进实例变量（供出边条件求值）。
         for (k, v) in variables.iter() {

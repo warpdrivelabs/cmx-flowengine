@@ -382,6 +382,9 @@ pub struct RawTodo {
     pub node_bpmn_id: String,
     pub name: Option<String>,
     pub definition_key: String,
+    /// 实例 pin 的定义版本（R4.1）：待办表单投影按 (key, version) 取定义产物的依据。
+    /// 终态行（已办/CC）的 pin 版本可能不在装载集合——投影退 active（文档声明）。
+    pub definition_version: Option<i32>,
     pub business_key: Option<String>,
     /// 实例变量 JSON 字符串（jsonb 读回）。
     pub variables_json: Option<String>,
@@ -468,8 +471,8 @@ async fn paged_todos(
     let sql = format!(
         "SELECT t.id AS task_id, t.instance_id AS instance_id, t.node_bpmn_id AS node_bpmn_id, \
                 t.name AS name, t.created_at AS created_at, t.element_value AS element_value, \
-                i.definition_key AS definition_key, i.business_key AS business_key, \
-                i.variables AS variables \
+                i.definition_key AS definition_key, i.definition_version AS definition_version, \
+                i.business_key AS business_key, i.variables AS variables \
          {from} WHERE {} ORDER BY {order} LIMIT ${} OFFSET ${}",
         cond.sql(),
         cond.params.len() + 1,
@@ -524,6 +527,7 @@ async fn rows_to_todos_with(
             node_bpmn_id: get_str(row, schema, "node_bpmn_id"),
             name: get_opt(row, schema, "name"),
             definition_key: get_str(row, schema, "definition_key"),
+            definition_version: get_opt_i32(row, schema, "definition_version"),
             business_key: get_opt(row, schema, "business_key"),
             variables_json: get_opt(row, schema, "variables"),
             created_at: get_ts_rfc3339(row, schema, "created_at"),
@@ -578,7 +582,7 @@ pub async fn list_instances_paged(f: &TodoFilter) -> Result<TodoPage, String> {
     params.push(DataValue::Int(size));
     params.push(DataValue::Int(offset));
     let sql = format!(
-        "SELECT i.id AS instance_id, i.definition_key, i.business_key, i.state, i.variables, i.created_at, \
+        "SELECT i.id AS instance_id, i.definition_key, i.definition_version, i.business_key, i.state, i.variables, i.created_at, \
          (SELECT tk.node_bpmn_id FROM cmx_flow_token tk \
             WHERE tk.instance_id = i.id AND tk.state <> 'ENDED' \
             ORDER BY tk.created_at DESC LIMIT 1) AS current_node \
@@ -605,6 +609,7 @@ pub async fn list_instances_paged(f: &TodoFilter) -> Result<TodoPage, String> {
             node_bpmn_id: get_str(row, schema, "state"), // 复用 node 位展示状态（前端 instToTodo 会转中文）
             name: get_opt(row, schema, "state"),
             definition_key: get_str(row, schema, "definition_key"),
+            definition_version: get_opt_i32(row, schema, "definition_version"),
             business_key: get_opt(row, schema, "business_key"),
             variables_json: get_opt(row, schema, "variables"),
             created_at: get_ts_rfc3339(row, schema, "created_at"),
@@ -655,7 +660,8 @@ pub async fn list_done_paged(user_id: &str, f: &TodoFilter) -> Result<TodoPage, 
     let sql = format!(
         "SELECT h.id AS task_id, h.instance_id AS instance_id, h.node_bpmn_id AS node_bpmn_id, \
                 h.name AS name, h.completed_at AS created_at, \
-                i.definition_key AS definition_key, i.business_key AS business_key, i.variables AS variables \
+                i.definition_key AS definition_key, i.definition_version AS definition_version, \
+                i.business_key AS business_key, i.variables AS variables \
          {from} WHERE {} ORDER BY h.completed_at DESC LIMIT ${} OFFSET ${}",
         cond.sql(),
         cond.params.len() + 1,
@@ -700,7 +706,8 @@ pub async fn list_cc_paged(user_id: &str, f: &TodoFilter) -> Result<TodoPage, St
     let sql = format!(
         "SELECT cc.id AS cc_id, cc.instance_id AS instance_id, cc.node_bpmn_id AS node_bpmn_id, \
                 cc.read_at AS read_at, cc.created_at AS created_at, \
-                i.definition_key AS definition_key, i.business_key AS business_key, i.variables AS variables \
+                i.definition_key AS definition_key, i.definition_version AS definition_version, \
+                i.business_key AS business_key, i.variables AS variables \
          {from} WHERE {} ORDER BY cc.created_at DESC LIMIT ${} OFFSET ${}",
         cond.sql(),
         cond.params.len() + 1,
@@ -724,6 +731,7 @@ pub async fn list_cc_paged(user_id: &str, f: &TodoFilter) -> Result<TodoPage, St
             node_bpmn_id: get_str(row, schema, "node_bpmn_id"),
             name: get_opt(row, schema, "node_bpmn_id"),
             definition_key: get_str(row, schema, "definition_key"),
+            definition_version: get_opt_i32(row, schema, "definition_version"),
             business_key: get_opt(row, schema, "business_key"),
             variables_json: get_opt(row, schema, "variables"),
             created_at: get_ts_rfc3339(row, schema, "created_at"),
@@ -733,6 +741,24 @@ pub async fn list_cc_paged(user_id: &str, f: &TodoFilter) -> Result<TodoPage, St
         })
         .collect();
     Ok(TodoPage { rows, total })
+}
+
+/// 统计在跑实例对某定义版本的引用数（R4.1 删版本护栏 DEF_VERSION_REFERENCED 用）。
+/// 参数化直查实例表（引用检查跨域只读，app 层直查——同 incident 扫描先例）。
+pub async fn count_running_by_def_version(
+    definition_key: &str,
+    version: i32,
+) -> Result<i64, String> {
+    query_one_i64_with(
+        "SELECT COUNT(*) AS n FROM cmx_flow_instance \
+         WHERE definition_key = $1 AND definition_version = $2 AND state = 'ACTIVE'",
+        &[
+            DataValue::String(definition_key.to_string()),
+            DataValue::Int(version as i64),
+        ],
+        "def_version_referenced",
+    )
+    .await
 }
 
 /// 过滤下拉选项源：已装载定义（key+name）；节点由前端按选中定义从定义详情取。
@@ -1057,6 +1083,18 @@ fn get_ts_rfc3339(
 ) -> Option<String> {
     match row.get_by_name(schema, col) {
         Some(DataValue::DateTime(dt)) => Some(dt.to_rfc3339()),
+        _ => None,
+    }
+}
+
+/// 取可空 int4/int8 列（R4.1 definition_version 用）。NULL/缺失/非整数 → None。
+fn get_opt_i32(
+    row: &cmx_core::model::data::dataset::Row,
+    schema: &cmx_core::model::data::dataset::Schema,
+    col: &str,
+) -> Option<i32> {
+    match row.get_by_name(schema, col) {
+        Some(DataValue::Int(v)) => Some(*v as i32),
         _ => None,
     }
 }

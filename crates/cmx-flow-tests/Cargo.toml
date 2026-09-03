@@ -18,10 +18,14 @@ cmx-flow-bpmn = { workspace = true }
 cmx-flow-engine = { workspace = true }
 # 内部依赖 - PG 持久化
 cmx-flow-store-pg = { workspace = true }
+# 内部依赖 - 定义版本服务（R4.1 pin 测试：save_draft/publish/get_version）
+cmx-flow-def = { workspace = true }
 # 内部依赖 - 可选内建身份模块（P0-b 集成测试用）
 cmx-flow-identity = { workspace = true }
 # 内部依赖 - tokio-postgres DB 层（PG 测试注册数据源用）
 cmx-database-pg = { workspace = true }
+# 内部依赖 - DataValue（R4.1 PG 测试行投影）
+cmx-core = { workspace = true }
 
 [dev-dependencies]
 # 异步测试运行时

@@ -144,6 +144,12 @@ pub struct ProcessInstance {
     /// 迁移零破坏。子实例创建时继承父实例取值；实例创建后不变。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub system_id: Option<String>,
+    /// 发起时刻冻结的定义版本号（技术债 006 残余 / R4.1：实例 pin 定义版本）。
+    /// 发起时取该 key 主表 active_version，之后不变——发布/激活新版本不影响在跑实例，
+    /// 推进/任务投影/引用检查均按此版本取定义产物；换版本须显式走 A9 迁移端点。
+    /// None = 存量回填前历史行 / 裸装载（无版本化定义）发起——推进时按 key 取 active 兜底。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub definition_version: Option<i32>,
 }
 
 /// 用户任务（等待态节点的外化产物）。

@@ -131,15 +131,26 @@ fn opt_json(v: &Option<JsonValue>) -> DataValue {
     }
 }
 
+/// Option<i32> → DataValue（R4.1 definition_version 等可空整数列；None 带 Int 类型标记，
+/// 与 upsert_hi_instance 的 duration_ms 同款——裸 Null 绑参数有版本相关的序列化风险）。
+fn opt_int(v: &Option<i32>) -> DataValue {
+    match v {
+        Some(n) => DataValue::Int(*n as i64),
+        None => DataValue::NullTyped(SqlTypeMarker::Int),
+    }
+}
+
 // ============================ 写：INSERT/UPDATE ============================
 
 /// 实例 INSERT。variables 落 jsonb（DataValue::Json 承载 JSON 字符串）。
-/// version 起始 0（技术债 007 乐观锁）；system_id 为 005 归属列（legacy 调用 NULL）。
+/// version 起始 0（技术债 007 乐观锁）；system_id 为 005 归属列（legacy 调用 NULL）；
+/// definition_version 为 R4.1 pin 列（发起时冻结 active_version；裸装载/存量 NULL）。
 pub fn insert_instance(inst: &ProcessInstance) -> (String, SqlParams) {
     let sql = "INSERT INTO cmx_flow_instance \
         (id, definition_key, business_key, state, variables, created_at, updated_at, ended_at, \
-         org_id, dimensions, parent_instance_id, parent_token_id, parent_node_bpmn_id, version, system_id) \
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, 0, $14)"
+         org_id, dimensions, parent_instance_id, parent_token_id, parent_node_bpmn_id, version, system_id, \
+         definition_version) \
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, 0, $14, $15)"
         .to_string();
     let params = vec![
         DataValue::String(inst.id.clone()),
@@ -156,6 +167,7 @@ pub fn insert_instance(inst: &ProcessInstance) -> (String, SqlParams) {
         opt_text(&inst.parent_token_id),
         opt_text(&inst.parent_node_bpmn_id),
         opt_text(&inst.system_id),
+        opt_int(&inst.definition_version),
     ];
     (sql, SqlParams::DataValues(params))
 }
@@ -173,19 +185,21 @@ fn dimensions_param(dims: &std::collections::BTreeMap<String, String>) -> DataVa
 
 /// 实例 UPDATE——**乐观锁 CAS 形态**（技术债 007）。
 ///
-/// `WHERE id = $1 AND version = $8`，命中即 `version = version + 1`。影响 0 行 = 该实例
+/// `WHERE id = $1 AND version = $9`，命中即 `version = version + 1`。影响 0 行 = 该实例
 /// 已被并发推进段覆盖保存（last-write-wins 的后写者），调用方（store.save_snapshot）须
 /// 回滚整个事务并返回 [`StoreError::Conflict`]，不得继续执行子表重写。
-/// 父子/组织/归属列在创建后不变，此处不重复更新，仅更新易变列。
+/// definition_key/definition_version 随 A9 迁移可变（换目标定义的唯一落库通道），其余
+/// 父子/组织/归属列创建后不变，此处不重复更新，仅更新易变列。
 pub fn update_instance_cas(inst: &ProcessInstance, expected_version: i64) -> (String, SqlParams) {
     let sql = "UPDATE cmx_flow_instance SET \
-        definition_key = $2, business_key = $3, state = $4, variables = $5, \
-        updated_at = $6, ended_at = $7, version = version + 1 \
-        WHERE id = $1 AND version = $8"
+        definition_key = $2, definition_version = $3, business_key = $4, state = $5, variables = $6, \
+        updated_at = $7, ended_at = $8, version = version + 1 \
+        WHERE id = $1 AND version = $9"
         .to_string();
     let params = vec![
         DataValue::String(inst.id.clone()),
         DataValue::String(inst.definition_key.clone()),
+        opt_int(&inst.definition_version),
         opt_text(&inst.business_key),
         DataValue::String(instance_state_str(inst.state).to_string()),
         DataValue::Json(inst.variables.to_json().to_string()),
@@ -387,13 +401,14 @@ pub fn upsert_hi_instance(
         None => DataValue::NullTyped(SqlTypeMarker::Int),
     };
     let sql = "INSERT INTO cmx_flow_hi_instance \
-        (id, definition_key, business_key, state, variables, created_at, ended_at, duration_ms, archived_at, version, system_id) \
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) \
+        (id, definition_key, business_key, state, variables, created_at, ended_at, duration_ms, archived_at, version, system_id, definition_version) \
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) \
         ON CONFLICT (id) DO UPDATE SET \
           state = EXCLUDED.state, variables = EXCLUDED.variables, \
           ended_at = EXCLUDED.ended_at, duration_ms = EXCLUDED.duration_ms, \
           archived_at = EXCLUDED.archived_at, \
-          version = EXCLUDED.version, system_id = EXCLUDED.system_id"
+          version = EXCLUDED.version, system_id = EXCLUDED.system_id, \
+          definition_version = EXCLUDED.definition_version"
         .to_string();
     let params = vec![
         DataValue::String(inst.id.clone()),
@@ -407,6 +422,7 @@ pub fn upsert_hi_instance(
         DataValue::DateTime(archived_at),
         DataValue::Int(version),
         opt_text(&inst.system_id),
+        opt_int(&inst.definition_version),
     ];
     (sql, SqlParams::DataValues(params))
 }
@@ -472,6 +488,8 @@ pub fn row_to_instance(ds: &DataSet) -> StoreResult<Option<ProcessInstance>> {
         parent_token_id: get_opt_string(row, schema, "parent_token_id"),
         parent_node_bpmn_id: get_opt_string(row, schema, "parent_node_bpmn_id"),
         system_id: get_opt_string(row, schema, "system_id"),
+        // R4.1 pin 列：SELECT 未带该列时此处静默 None（pin 失效）——新增实例查询务必带列。
+        definition_version: get_opt_i64(row, schema, "definition_version").map(|v| v as i32),
     }))
 }
 
@@ -495,6 +513,7 @@ pub fn rows_to_instances(ds: &DataSet) -> StoreResult<Vec<ProcessInstance>> {
             parent_token_id: get_opt_string(row, schema, "parent_token_id"),
             parent_node_bpmn_id: get_opt_string(row, schema, "parent_node_bpmn_id"),
             system_id: get_opt_string(row, schema, "system_id"),
+            definition_version: get_opt_i64(row, schema, "definition_version").map(|v| v as i32),
         });
     }
     Ok(out)

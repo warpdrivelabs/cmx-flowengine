@@ -324,24 +324,28 @@ curl -X POST http://127.0.0.1:8091/api/flow/v1/definitions/draft \
 ### 发布（草稿 → 版本 +1，热装载）
 
 ```bash
-curl -X POST http://127.0.0.1:8091/api/flow/v1/definitions/leave_request/publish \
+curl -X POST http://127.0.0.1:8091/api/flow/definitions/publish \
   -H 'Content-Type: application/json' \
-  -d '{"note":"上线 v2", "publishedBy":"admin"}'
+  -d '{"key":"leave_request","note":"上线 v2", "publishedBy":"admin"}'
 # → {code:0, data:{key, version, hotLoaded:true, note}}
 ```
 
-> `hotLoaded:true` 表示发布即生效（引擎用 `RwLock` 内部可变，`deploy(&self)` 同 key 覆盖，运行中实例下次按 key 读到新版），**无需重启**。
+> `hotLoaded:true` 表示发布即生效（引擎注册表版本化，新版本对**新发起**立即可用），**无需重启**。
+>
+> **R4.1 起（2026-09-03 行为变更）**：发布/激活新版本**不影响在跑实例**——实例发起时冻结
+> `definitionVersion`，推进与任务表单按 pin 版本取数直至终态；换版本须显式 A9 迁移。
+> 详见 [06 REST 参考](06-rest-api-reference.md) §6.7 发布语义。
 
 ### 版本管理
 
 | 操作 | 端点 |
 |------|------|
-| 列全部定义（设计器视图，含版本历史） | `GET /design/definitions` |
+| 列全部定义（设计器视图，含版本历史） | `POST /design/definitions` |
 | 取定义详情（body 可带 `version` 看指定版本 XML） | `POST /definitions/detail` |
 | 列版本 | `POST /definitions/versions/list`（body `{key}`） |
 | 激活某历史版本 | `POST /definitions/versions/activate`（body `{key, version}`） |
-| 删除某版本 | `POST /definitions/versions/delete`（body `{key, version}`） |
-| 列可发起的顶层定义（供发起页下拉，含 `startFormKey`） | `GET /startable` |
+| 删除某版本 | `POST /definitions/versions/delete`（body `{key, version}`；R4.1 起在跑实例引用即拒） |
+| 列可发起的顶层定义（供发起页下拉，含 `startFormKey`） | `POST /startable` |
 
 ### 查已部署定义（画图用）
 

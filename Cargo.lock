@@ -914,8 +914,10 @@ version = "0.1.12"
 dependencies = [
  "async-trait",
  "chrono",
+ "cmx-core",
  "cmx-database-pg",
  "cmx-flow-bpmn",
+ "cmx-flow-def",
  "cmx-flow-engine",
  "cmx-flow-identity",
  "cmx-flow-model",

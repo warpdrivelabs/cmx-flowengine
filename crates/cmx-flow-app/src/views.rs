@@ -218,6 +218,8 @@ pub fn instance_view(snap: &InstanceSnapshot) -> Value {
     json!({
         "id": snap.instance.id,
         "definitionKey": snap.instance.definition_key,
+        // R4.1 pin：实例冻结的定义版本（发起时刻 active_version；前端可据此展示版本归属）。
+        "definitionVersion": snap.instance.definition_version,
         "businessKey": snap.instance.business_key,
         "state": instance_state_str(snap.instance.state),
         "variables": snap.instance.variables.to_json(),

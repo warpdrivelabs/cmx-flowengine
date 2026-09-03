@@ -373,13 +373,13 @@ async fn load_view(rt: &FlowRuntime, instance_id: &str) -> Result<Json<ApiResp<V
 // ————————————————————— 定义（设计器） —————————————————————
 
 /// 全部流程定义 → 前端画图用的 JSON（每个含节点 + 边）。来源引擎已装载定义（运行态视角）。
+/// R4.1：只列各 key 的 active 版本（注册表含在跑 pin 的历史版本，画图列表不重复出）。
 pub async fn get_definitions(
 ) -> Result<Json<ApiResp<Value>>> {
     let rt = flow().await?;
     let defs: Vec<Value> = rt
-        .definitions
-        .read()
-        .await
+        .engine
+        .active_definitions()
         .iter()
         .map(definition_view)
         .collect();
@@ -704,21 +704,30 @@ pub struct PublishReq {
     published_by: Option<String>,
 }
 
-/// H1 热装载：取指定版本的 XML → 编译 → deploy 到运行引擎 + 刷新 rt.definitions。
+/// H1 热装载：取指定版本的 XML → 编译 → deploy_versioned 到运行引擎 + 刷新 rt.definitions。
 /// 返回是否成功热装载。任一步失败仅告警不回滚（版本已落库）。publish/activate 共用。
+///
+/// R4.1 装载协议：回填 def.version 后 `deploy_versioned(promote_active=true)`——热装载的
+/// 必是主表现 active 版本（publish/activate 后 mark_published 已指到它），active 槽与
+/// pinned[version] 双写。rt.definitions 刷新按 **(key, version) 精确定位**替换，miss 才
+/// push——首个 key 命中槽替换在多版本并存时会错刷（如 activate(v1) 时把 [active v2,
+/// pinned v1] 刷成 [v1, v1] 丢失 v2 条目）。
 async fn hot_load_version(rt: &FlowRuntime, key: &str, version: i32) -> bool {
     match rt.def_svc.get_version(key, version).await {
         Ok(Some(ver)) => match cmx_flow_bpmn::compile(&ver.bpmn_xml) {
-            Ok(def) => {
-                if let Err(e) = rt.engine.deploy(def.clone()) {
+            Ok(mut def) => {
+                def.version = Some(version);
+                if let Err(e) = rt.engine.deploy_versioned(def.clone(), true) {
                     tracing::warn!(key = %key, error = %e, "热装载 deploy 失败");
                     false
                 } else {
                     let mut defs = rt.definitions.write().await;
-                    if let Some(slot) = defs.iter_mut().find(|d| d.key == def.key) {
-                        *slot = def;
-                    } else {
-                        defs.push(def);
+                    match defs
+                        .iter_mut()
+                        .find(|d| d.key == def.key && d.version == Some(version))
+                    {
+                        Some(slot) => *slot = def,
+                        None => defs.push(def),
                     }
                     tracing::info!(key = %key, version, "已热装载定义版本");
                     true
@@ -871,7 +880,7 @@ pub async fn activate_definition_version(
     }))))
 }
 
-/// 设计器：删除某历史版本（不能删当前生效版本）。
+/// 设计器：删除某历史版本（不能删当前生效版本；R4.1 起也不能删在跑实例 pin 的版本）。
 /// `POST /definitions/versions/delete`（body: {key, version}）。
 pub async fn delete_definition_version(
     Json(req): Json<DefinitionVersionReq>,
@@ -880,6 +889,17 @@ pub async fn delete_definition_version(
     // 006：删除历史版本按角色/命名空间守卫。
     ensure_write_access(&key, "删除流程定义版本")?;
     let rt = flow().await?;
+    // R4.1 引用护栏：在跑实例 pin 该版本即拒——删了会让实例推进 DefinitionNotFound 卡死
+    // （对齐 FORM_KEY_REFERENCED 模式）。
+    let running =
+        crate::biz_link::count_running_by_def_version(&key, version)
+            .await
+            .map_err(msg_err)?;
+    if running > 0 {
+        return Err(FlowError::bad_request(format!(
+            "DEF_VERSION_REFERENCED: 版本 {key}@v{version} 被 {running} 个在跑实例引用，须先推进/迁移终态后再删"
+        )));
+    }
     rt.def_svc
         .delete_version(&key, version)
         .await
@@ -1577,10 +1597,11 @@ pub async fn delete_form_binding(
 }
 
 /// POST /startable —— 可发起流程列表（发起态）：引擎已装载定义 + 其 startFormKey（无参）。
+/// R4.1：发起走 active 语义——只列各 key 的 active 版本。
 pub async fn list_startable_definitions(
 ) -> Result<Json<ApiResp<Value>>> {
     let rt = flow().await?;
-    let defs = rt.definitions.read().await;
+    let defs = rt.engine.active_definitions();
     let items: Vec<Value> = defs
         .iter()
         .map(|d| {
@@ -2431,18 +2452,21 @@ pub async fn get_my_tasks(
     let raws = page.rows;
 
     // 反查表单绑定 + 投影业务引用/展示字段（一次性借读定义快照）。
+    // R4.1：按 (key, 实例 pin 版本) 取定义——发布新版本后，在跑实例待办表单仍按 pin 版本渲染。
     let defs = rt.definitions.read().await;
     let tasks: Vec<Value> = raws
         .iter()
         .map(|t| {
-            let (form_key, form_mode, form_fields, def_name) = defs
-                .iter()
-                .find(|d| d.key == t.definition_key)
-                .map(|d| {
-                    let (fk, fm, ff) = form_of_task(d, &t.node_bpmn_id);
-                    (fk, fm, ff, Some(d.name.clone()))
-                })
-                .unwrap_or((None, None, vec![], None));
+            let (form_key, form_mode, form_fields, def_name) = find_def_for_task(
+                &defs,
+                &t.definition_key,
+                t.definition_version,
+            )
+            .map(|d| {
+                let (fk, fm, ff) = form_of_task(d, &t.node_bpmn_id);
+                (fk, fm, ff, Some(d.name.clone()))
+            })
+            .unwrap_or((None, None, vec![], None));
             let vars: Value = t
                 .variables_json
                 .as_deref()
@@ -2482,6 +2506,28 @@ pub async fn get_my_tasks(
         "page": pno,
         "pageSize": psize,
     }))))
+}
+
+/// 按 (definition_key, definition_version) 精确匹配定义（R4.1：待办表单按实例 pin 版本取数）。
+///
+/// 确定性三段 fallback：① `(key, Some(v))` 精确命中（在跑实例 pin 版本由启动装载扩展保证
+/// 在集合内）；② 该 key 下 `version==None` 的条目（裸装载——测试直 deploy）；③ 该 key 的
+/// 首个条目（终态行 pin 版本不在装载集合 → 退 active 近似，文档声明；装载序 active 先入，
+/// 首个即 active）。pub：app 集成测试（r4_pin_app）直测三段链。
+pub fn find_def_for_task<'a>(
+    defs: &'a [cmx_flow_model::ProcessDefinition],
+    key: &str,
+    version: Option<i32>,
+) -> Option<&'a cmx_flow_model::ProcessDefinition> {
+    if let Some(v) = version {
+        if let Some(d) = defs.iter().find(|d| d.key == key && d.version == Some(v)) {
+            return Some(d);
+        }
+        if let Some(d) = defs.iter().find(|d| d.key == key && d.version.is_none()) {
+            return Some(d);
+        }
+    }
+    defs.iter().find(|d| d.key == key)
 }
 
 /// 按 (definition, node_bpmn_id) 反查该 userTask 的表单绑定（F2）。
@@ -2545,13 +2591,13 @@ pub fn raw_todo_json(t: &crate::biz_link::RawTodo, defs: &[cmx_flow_model::Proce
         .unwrap_or(Value::Null);
     let vget = |k: &str| vars.get(k).cloned().unwrap_or(Value::Null);
     // 反查当前环节的表单绑定（cc/done 的 current_node = 真实节点；initiated = 当前活动令牌节点）。
+    // R4.1：按 (key, 实例 pin 版本) 取定义；终态行的 pin 版本可能不在装载集合 → 退 active。
     let (form_key, form_mode) = t
         .current_node
         .as_deref()
         .filter(|s| !s.is_empty())
         .and_then(|node| {
-            defs.iter()
-                .find(|d| d.key == t.definition_key)
+            find_def_for_task(defs, &t.definition_key, t.definition_version)
                 .map(|d| form_of_task(d, node))
         })
         .map(|(fk, fm, _)| (fk, fm))
@@ -2633,10 +2679,11 @@ pub async fn get_done_todos(
 }
 
 /// 过滤选项源：流程下拉（已有实例的定义）+ 已装载定义（含名称/节点）。
+/// R4.1：只列各 key 的 active 版本（注册表含在跑 pin 的历史版本，下拉不重复出）。
 pub async fn get_todo_filters(
 ) -> Result<Json<ApiResp<Value>>> {
     let rt = flow().await?;
-    let defs = rt.definitions.read().await;
+    let defs = rt.engine.active_definitions();
     // 每个定义 → { key, name, nodes:[{id,name}] }（userTask 节点，供「按环节」下拉）。
     let definitions: Vec<Value> = defs
         .iter()

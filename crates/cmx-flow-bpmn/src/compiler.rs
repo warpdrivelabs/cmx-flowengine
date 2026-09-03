@@ -71,6 +71,8 @@ pub fn compile(xml: &str) -> Result<ProcessDefinition> {
         var_schema: parse_var_schema(&process)?,
         // ⑤：变量校验策略（process 级 cmx:varValidation，strict|lenient|off）。
         var_validation: local_attr(&process, "varValidation"),
+        // 版本号由装载侧回填（见 ir.rs ProcessDefinition::version），编译产物恒 None。
+        version: None,
     };
     def.validate()?;
     Ok(def)

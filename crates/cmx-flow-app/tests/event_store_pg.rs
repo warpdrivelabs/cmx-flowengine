@@ -253,7 +253,11 @@ async fn dead_letter_retry_skip_purge() {
     .unwrap();
     assert!(ok);
 
-    // 连续抢失败到耗尽（退避 1s；等 1.2s 过窗）。
+    // 连续抢失败到耗尽（退避 1s；等 2s 过窗）。
+    // ⚠️ 环境独占要求（20260903 实证）：任何共享本库的**其它 flow 服务**（本机残留或
+    // 局域网他机部署）都会用同一 claim SQL（SKIP LOCKED 无订阅者过滤）抢走测试行并按
+    // 自身 retry_max 判 DEAD，导致本断言 flaky——跑本用例前确认无外部 flow 服务连本库
+    // （pg_stat_activity 查 claim SQL 活连接）。
     tokio::time::sleep(std::time::Duration::from_millis(2000)).await;
     let c2 = event_store::claim_due_deliveries(&db, "w1", 120, 10).await.unwrap();
     assert_eq!(c2.len(), 1);

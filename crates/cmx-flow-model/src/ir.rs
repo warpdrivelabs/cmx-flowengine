@@ -538,6 +538,12 @@ pub struct ProcessDefinition {
     /// `"off"` = 不校验；其它/空 = `lenient`（违规仅 warn，照常发起）。仅当 var_schema 存在时有意义。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub var_validation: Option<String>,
+    /// 定义版本号（技术债 006 残余 / R4.1：实例 pin 定义版本）。BPMN 编译产物恒为 None，
+    /// 由装载侧（load_published / hot_load_version）按 `cmx_flow_definition_version` 快照表回填——
+    /// 引擎据此在发起时把版本冻结进实例行（`ProcessInstance::definition_version`）。
+    /// None = 裸装载（测试直 deploy / 未版本化），实例 pin 退化为按 key 取 active。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<i32>,
 }
 
 impl ProcessDefinition {
@@ -655,4 +661,17 @@ impl ProcessDefinition {
         }
         Ok(())
     }
+}
+
+/// 定义惰性装载器（R4.1：实例 pin 定义版本）。
+///
+/// 引擎注册表只常驻「active + 启动时在跑 pin」的版本产物；重启后若仍有实例 pin 着
+/// 未装载的历史版本（如启动装载失败的行），`get_definition_versioned` 未命中时经此回调
+/// 按需从版本快照表取 XML 重编译（命中后驻留内存）。定义在 model 层、实现在 flow-app 层
+/// （持有 DefinitionService），避免 engine → def 的反向依赖。
+#[async_trait::async_trait]
+pub trait DefinitionLoader: Send + Sync {
+    /// 按 (key, version) 装载一份定义产物。None = 版本不存在或编译失败（调用方报
+    /// DefinitionNotFound，不重试——轮询指纹兜底会周期性再触发装载）。
+    async fn load(&self, key: &str, version: i32) -> Option<ProcessDefinition>;
 }

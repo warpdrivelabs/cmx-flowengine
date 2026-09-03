@@ -233,7 +233,7 @@ async fn build_for(
         .await
         .map_err(|e| bridge(format!("流程运行态建表失败: {e}")))?;
 
-    let def_svc = DefinitionService::new(PgDefinitionStore::new(flow_db_id));
+    let def_svc = Arc::new(DefinitionService::new(PgDefinitionStore::new(flow_db_id)));
     def_svc
         .ensure_schema()
         .await
@@ -441,6 +441,9 @@ async fn build_for(
     .await;
 
     // 3) 装载库里已发布的定义（设计器产物）。编译失败项跳过不阻断整体启动。
+    //    R4.1 装载协议：load_published_definitions 已回填 def.version，此处
+    //    deploy_versioned(promote_active=true) 双写 active 槽 + pinned[active_version]——
+    //    发起按 active 取并冻结版本，在跑实例（含刚发起的）按 pin 版本推进。
     let mut definitions: Vec<ProcessDefinition> = Vec::new();
     match def_svc.load_published_definitions().await {
         Ok((loaded, errors)) => {
@@ -448,15 +451,66 @@ async fn build_for(
                 tracing::warn!(def = %k, error = %e, "已发布定义编译失败，跳过装载");
             }
             for def in loaded {
-                tracing::info!(key = %def.key, "装载已发布流程定义");
-                definitions.push(def.clone());
-                if let Err(e) = engine.deploy(def) {
+                tracing::info!(key = %def.key, version = ?def.version, "装载已发布流程定义");
+                if let Err(e) = engine.deploy_versioned(def.clone(), true) {
                     tracing::warn!(error = %e, "装载流程定义失败");
+                    continue;
                 }
+                definitions.push(def);
             }
         }
         Err(e) => tracing::warn!(error = %e, "读取已发布定义失败"),
     }
+
+    // 3a) R4.1 装载扩展：在跑实例 pin 的历史版本也装载（pinned 槽 + rt.definitions 双入）。
+    //     作用：① 重启后在跑实例立即可推进（不依赖惰性 loader 兜底）；② rt.definitions
+    //     覆盖「active + 在跑 pin」全集，供待办表单投影与 FORM_KEY 引用检查按版本取数。
+    //     与 active 相同的版本已由上一步 promote 双写，跳过；失败仅告警不阻断启动。
+    //     只装 state='ACTIVE' 的实例——终态实例的 pin 版本不装（投影退 active，文档声明）。
+    //     实例表跨域只读查询放 app 层直查（def crate 只管定义域表，同文件 incident 扫描先例）。
+    match load_running_pins(flow_db_id).await {
+        Ok(pins) => {
+            for (key, version) in pins {
+                if definitions
+                    .iter()
+                    .any(|d| d.key == key && d.version == Some(version))
+                {
+                    continue;
+                }
+                let pin_def = match def_svc.get_version(&key, version).await {
+                    Ok(Some(rec)) => match cmx_flow_bpmn::compile(&rec.bpmn_xml) {
+                        Ok(mut def) => {
+                            def.version = Some(version);
+                            def
+                        }
+                        Err(e) => {
+                            tracing::warn!(key = %key, version, error = %e, "pin 历史版本编译失败（推进时走惰性 loader）");
+                            continue;
+                        }
+                    },
+                    Ok(None) => {
+                        tracing::warn!(key = %key, version, "pin 版本快照不存在（推进时走惰性 loader）");
+                        continue;
+                    }
+                    Err(e) => {
+                        tracing::warn!(key = %key, version, error = %e, "读 pin 版本快照失败（推进时走惰性 loader）");
+                        continue;
+                    }
+                };
+                if let Err(e) = engine.deploy_versioned(pin_def.clone(), false) {
+                    tracing::warn!(key = %key, version, error = %e, "装载 pin 历史版本失败");
+                    continue;
+                }
+                tracing::info!(key = %key, version, "装载在跑实例 pin 的历史版本");
+                definitions.push(pin_def);
+            }
+        }
+        Err(e) => tracing::warn!(error = %e, "查询在跑实例 pin 集合失败"),
+    }
+
+    // 3a-2) R4.1 惰性装载器注入：启动后仍有 pin 版本不在内存时（如上面装载失败的行），
+    //       推进路径经 loader 按需装载驻留。Arc<engine> 前注入（&mut 阶段）。
+    engine.set_definition_loader(Arc::new(DefSvcLoader { svc: def_svc.clone() }));
 
     // 3b) 决策表持久化：建表兜底 + 装载库里已落库的决策表回引擎注册表（businessRuleTask 依赖）。
     //     决策表是设计态产物，与定义同库同租户（flow 库）。失败仅告警，不阻断启动。
@@ -489,13 +543,71 @@ async fn build_for(
     Ok(FlowRuntime {
         engine: Arc::new(engine),
         definitions: Arc::new(RwLock::new(definitions)),
-        def_svc: Arc::new(def_svc),
+        def_svc,
         binding_store: Arc::new(binding_store),
         decision_store: Arc::new(decision_store),
         var_history_store: Arc::new(var_history_store),
         dimension_specs: Arc::new(dim_regs),
         tenant: tenant.to_string(),
     })
+}
+
+/// 查在跑实例 pin 的 (definition_key, definition_version) 去重集合（R4.1 装载扩展）。
+///
+/// 只取 `state='ACTIVE'`——终态实例的 pin 版本不装载（已办/CC 等终态投影退 active 近似，
+/// 避免装载集合随历史实例无限膨胀，文档显式声明）。NULL（存量回填前行）排除。
+async fn load_running_pins(flow_db_id: &str) -> Result<Vec<(String, i32)>, String> {
+    let sql = "SELECT DISTINCT definition_key, definition_version FROM cmx_flow_instance \
+               WHERE state = 'ACTIVE' AND definition_version IS NOT NULL";
+    let ds = cmx_database_pg::query_sql(flow_db_id, None, sql, "flow_running_pins")
+        .await
+        .map_err(|e| format!("查询在跑实例 pin 失败: {e}"))?;
+    let schema = ds.schema.as_ref();
+    let mut out = Vec::with_capacity(ds.row_count());
+    for row in ds.iter() {
+        let key = row
+            .get_by_name(schema, "definition_key")
+            .and_then(|v| match v {
+                cmx_core::model::cell::DataValue::String(s) => Some(s.clone()),
+                cmx_core::model::cell::DataValue::ShortStr(s)
+                | cmx_core::model::cell::DataValue::LongStr(s) => Some(s.to_string()),
+                _ => None,
+            });
+        let ver = row
+            .get_by_name(schema, "definition_version")
+            .and_then(|v| match v {
+                cmx_core::model::cell::DataValue::Int(i) => Some(*i as i32),
+                _ => None,
+            });
+        if let (Some(k), Some(v)) = (key, ver) {
+            out.push((k, v));
+        }
+    }
+    Ok(out)
+}
+
+/// R4.1 定义惰性装载器：在跑实例 pin 的历史版本不在内存时按 (key, version) 从版本快照表
+/// 重编译装载（命中后由引擎驻留 pinned 槽）。None = 版本不存在/编译失败——引擎报
+/// DefinitionNotFound，不重试（轮询指纹兜底会周期性再触发装载，R4.2）。
+struct DefSvcLoader {
+    svc: Arc<DefinitionService<PgDefinitionStore>>,
+}
+
+#[async_trait]
+impl cmx_flow_model::DefinitionLoader for DefSvcLoader {
+    async fn load(&self, key: &str, version: i32) -> Option<ProcessDefinition> {
+        let rec = self.svc.get_version(key, version).await.ok()??;
+        match cmx_flow_bpmn::compile(&rec.bpmn_xml) {
+            Ok(mut def) => {
+                def.version = Some(version);
+                Some(def)
+            }
+            Err(e) => {
+                tracing::warn!(key, version, error = %e, "惰性装载 pin 版本编译失败");
+                None
+            }
+        }
+    }
 }
 
 /// 启动后台定时器 poller：每 5 秒推进一次**所有已建租户运行时**的到期边界定时器。
