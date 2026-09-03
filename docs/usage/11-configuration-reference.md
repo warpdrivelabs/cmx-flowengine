@@ -130,7 +130,7 @@ env 覆盖形态：`SERVICE_RPC__SERVICES__<KEY>__URL`（值带 scheme）。段�
 | `jwt_roles_claim` | 可选 | `roles` | 角色 claim 名 |
 | `api_keys` | 可选 | 空 | 服务间 API-Key，`"k1:tenantA,k2:tenantB"` 映射（M2M 调用免 JWT，键与租户参与 scope） |
 
-claim 宽容解析：`sub`→用户；租户 claim 缺省 `default`；角色接受 JSON 数组或逗号串；`exp` 默认校验。SSE 票据白名单（`/design/collab`、`/events`）为引擎内置，无需配置。
+claim 宽容解析：`sub`→用户；租户 claim 缺省 `default`；角色接受 JSON 数组或逗号串；`exp` 默认校验。SSE 票据白名单（`/design/collab`、`/events`）为引擎内置，无需配置；票据为自包含短期 JWT（60s，派生密钥 `jwt_secret + ":sse-ticket"` 签发——与用户 JWT 域分隔互不通用，任意副本可核销，TTL 内可重连），**仅支持 HS256**（`jwt_alg = RS256` 部署下铸票返回 500 指引）。
 
 ### 11.4.4 `[server]` — HTTP 服务底盘（chassis）
 

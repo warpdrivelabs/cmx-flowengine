@@ -335,7 +335,9 @@ pub async fn init_flow_cache() -> Result<(), String> {
             .await
             .map_err(|e| format!("Redis 订阅管理器初始化失败: {e}"))?;
         register_invalidate_subscription().await;
-        tracing::info!(channel = INVALIDATE_CHANNEL, node = %node_id(), "✅ flow Redis 缓存已启用（多副本失效广播生效）");
+        // R4.3：SSE 事件跨副本桥同链注册（失效广播与事件桥共享订阅管理器）。
+        crate::events::register_sse_bridge().await;
+        tracing::info!(channel = INVALIDATE_CHANNEL, node = %node_id(), "✅ flow Redis 缓存已启用（多副本失效广播 + SSE 事件桥生效）");
     } else {
         tracing::info!("[redis] 未配置——单副本模式（进程内即时生效，无跨节点失效广播）");
     }

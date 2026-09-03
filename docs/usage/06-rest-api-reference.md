@@ -239,7 +239,7 @@ METHOD | PATH（相对前缀，前缀 = `/api/flow/v1` 或 `/api/flow`）| 说�
 | M | PATH | body | 说明 |
 |---|------|------|------|
 | GET | `/events` | — | SSE 生命周期事件流 |
-| POST | `/sse/ticket` | — | SSE 一次性票据 |
+| POST | `/sse/ticket` | — | SSE 短期票据（自包含 JWT·60s·任意副本可核销） |
 | GET | `/design/collab` | — | 设计器协同 SSE |
 | POST | `/design/presence/join` | `{defKey, user}` | 协同加入 |
 | POST | `/design/presence/heartbeat` | `{defKey, user}` | 协同心跳 |

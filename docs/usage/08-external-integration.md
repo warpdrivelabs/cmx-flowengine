@@ -31,7 +31,7 @@
 | `off`（默认） | 无验签；租户取 `X-Tenant` 头，用户取 `X-User` 头。适合内网/单租户/开发 |
 | `jwt` | 强制验签；缺/坏/过期 `Authorization: Bearer` → 401 |
 
-claim 宽容解析：`sub`→用户、租户 claim→租户（缺省 `default`）、角色 claim→角色数组（接受 JSON 数组或逗号串）。`exp` 默认校验（过期即失败）。SSE 票据白名单（`/design/collab`、`/events`）为引擎内置，无需配置。
+claim 宽容解析：`sub`→用户、租户 claim→租户（缺省 `default`）、角色 claim→角色数组（接受 JSON 数组或逗号串）。`exp` 默认校验（过期即失败）。SSE 票据白名单（`/design/collab`、`/events`）为引擎内置，无需配置；票据为**短期自包含 JWT**（60s，派生密钥 `jwt_secret + ":sse-ticket"` 签发，任意副本可核销；TTL 内可重连、与用户 JWT 域分隔互不通用），仅支持 HS256 部署。
 
 ### 请求头一览
 
@@ -312,7 +312,7 @@ curl -N -H 'Authorization: Bearer <jwt>' \
 - **租户隔离**：按鉴权 scope 的 `current_tenant()` 过滤，只推同租户事件（无 tenant 的当作 `default`）。**租户从不取自 query**（防跨租户泄露）。
 - **可选过滤** `?user=<id>`：把 `task.*` 事件收窄到 `assignee` 匹配的；实例事件（无 assignee）照推。
 - **保活**：每 15 秒发 `keep-alive` 文本。慢订阅者 Lagged 丢最旧。
-- 进程内 `broadcast` 总线（容量 512）；无订阅者静默丢弃。
+- 进程内 `broadcast` 总线（容量 512）；无订阅者静默丢弃。多副本部署（配置 `[redis]`）时事件经 `cmx:flow:sse` 频道跨节点转发——**任一副本**产生的实例事件全集群 SSE 订阅者都能收到（跨副本到达序不保证，消费侧按事件语义幂等处理）。
 
 > **双发**：每个生命周期事件同时发 Webhook（若启用）和 SSE（始终）。所以 Webhook 关着 SSE 也能用。
 

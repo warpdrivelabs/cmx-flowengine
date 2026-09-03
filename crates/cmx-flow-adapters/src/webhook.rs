@@ -12,7 +12,7 @@
 //!   - 成功判定 = **HTTP 2xx**（接收方协议不受 CMX 信封约束，响应体不解析）。
 
 use hmac::{Hmac, Mac};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use sha2::Sha256;
 
 /// HMAC 签名头（值形如 `sha256=<hex(HMAC-SHA256(body, secret))>`，对 body 原始字节计算）。
@@ -50,7 +50,10 @@ impl FlowEventKind {
 }
 
 /// 一条出站事件（app 层构造；camelCase wire DTO，即对外契约的载荷格式）。
-#[derive(Debug, Clone, Serialize)]
+///
+/// `Deserialize` + 各 Option 字段 `default`：SSE 跨节点桥（R4.3）订阅侧需从 Redis
+/// pubsub 载荷还原事件——同版本进程两端收发，default 仅容忍序列化侧 skip 掉的 None。
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FlowEvent {
     /// 事件名（instance.started 等）。
@@ -58,28 +61,28 @@ pub struct FlowEvent {
     /// 实例 id。
     pub instance_id: String,
     /// 实例状态（ACTIVE/COMPLETED/…，可空）。
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub state: Option<String>,
     /// 定义 key（可空）。
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub definition_key: Option<String>,
     /// 业务键（可空）。
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub business_key: Option<String>,
     /// 任务 id（task.* 事件带）。
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub task_id: Option<String>,
     /// 节点 bpmn_id（task.* 事件带）。
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub node_bpmn_id: Option<String>,
     /// 办理人（task.created/reassigned 带）。
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub assignee: Option<String>,
     /// 租户（S3 SSE 按此过滤，只推本租户事件；单租户为 "default"）。
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tenant: Option<String>,
     /// 发起方业务系统标识（20260902 重构 additive：来自实例 system_id 快照；legacy 调用不上线）。
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub system_id: Option<String>,
     /// 事件时间（RFC3339）。
     pub occurred_at: String,

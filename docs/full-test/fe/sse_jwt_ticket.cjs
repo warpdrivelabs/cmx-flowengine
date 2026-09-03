@@ -1,10 +1,13 @@
-// SSE JWT 一次性票据验证（feature ①）。
+// SSE JWT 短期票据验证（feature ①；R4.3 多副本化后语义更新）。
 //
 // 起一个 auth.mode=jwt 的独立 flow-server（:8097），验证：
 //   ① 无票据裸连 /design/collab → 401（jwt 模式 EventSource 无 header 会被拒）。
 //   ② 带 header 的 POST /sse/ticket 铸票成功；带 ?ticket= 连 SSE → 200 且收到 keep-alive/事件。
-//   ③ 票据单次消费：同票二次连接 → 401。
+//   ③ 票据 60s TTL 内可重连（R4.3 放弃单次消费——自包含 JWT 任意副本可核销）：同票二次连 → 200；
+//      过期票（手搓 exp 已过 + 派生密钥）→ 401。
 //   ④ 无 JWT 的 POST /sse/ticket 本身也要 401（票据端点在 auth 层内）。
+//   ⑤ 域分隔（派生密钥 secret+":sse-ticket" 防 token confusion 双向）：
+//      票据塞 Authorization 调业务端点 → 401；用户 JWT 塞 ?ticket= 连 SSE → 401。
 //
 // 纯 fetch/http，不需要浏览器（EventSource 用原始 HTTP GET 探响应码 + 首字节即可）。
 const http = require('http')
@@ -97,15 +100,28 @@ const A = (id, ok, detail) => { results.push({ id, ok: !!ok, detail }); console.
     const connected = await probeSse('/api/flow/v1/design/collab?defKey=k1&ticket=' + encodeURIComponent(ticket))
     A('② 带票据连 SSE → 200 且有数据流', connected.status === 200, `status=${connected.status} firstChunk=${JSON.stringify((connected.firstChunk || '').slice(0, 30))}`)
 
-    // ③ 票据单次消费：同票二次连 → 401
+    // ③ 票据 60s TTL 内可重连（R4.3 放弃单次消费：自包含 JWT 任意副本可核销）
     const reuse = await probeSse('/api/flow/v1/design/collab?defKey=k1&ticket=' + encodeURIComponent(ticket))
-    A('③ 同票二次连 → 401（单次消费）', reuse.status === 401, `status=${reuse.status}`)
+    A('③ 同票 60s 内二次连 → 200（重放窗口）', reuse.status === 200, `status=${reuse.status}`)
 
-    // ③b events SSE 同机制：铸新票连 /events → 200
+    // ③b 过期票 → 401（手搓派生密钥 + exp 已过；leeway 60s 内的临界值不测，留 -120s）
+    const expiredTicket = signJwt({ jti: 'j-exp', tenant: 'default', exp: Math.floor(Date.now() / 1000) - 120 }, SECRET + ':sse-ticket')
+    const expConn = await probeSse('/api/flow/v1/design/collab?defKey=k1&ticket=' + encodeURIComponent(expiredTicket))
+    A('③b 过期票据连 SSE → 401', expConn.status === 401, `status=${expConn.status}`)
+
+    // ③c events SSE 同机制：铸新票连 /events → 200
     const mint2 = await req('POST', '/api/flow/v1/sse/ticket', { Authorization: 'Bearer ' + TOKEN })
     let t2 = ''; try { t2 = JSON.parse(mint2.body).data.ticket } catch {}
     const ev = await probeSse('/api/flow/v1/events?ticket=' + encodeURIComponent(t2))
-    A('③b 票据也适用 /events → 200', ev.status === 200, `status=${ev.status}`)
+    A('③c 票据也适用 /events → 200', ev.status === 200, `status=${ev.status}`)
+
+    // ⑤ 域分隔正向：票据塞 Authorization 调业务端点（POST /sse/ticket）→ 401
+    const asBearer = await req('POST', '/api/flow/v1/sse/ticket', { Authorization: 'Bearer ' + ticket })
+    A('⑤ 票据塞 Authorization 调业务端点 → 401', asBearer.status === 401, `status=${asBearer.status}`)
+
+    // ⑤ 域分隔反向：用户 JWT 塞 ?ticket= 连 SSE → 401
+    const asTicket = await probeSse('/api/flow/v1/design/collab?defKey=k1&ticket=' + encodeURIComponent(TOKEN))
+    A('⑤ 用户 JWT 塞 ticket 连 SSE → 401', asTicket.status === 401, `status=${asTicket.status}`)
   } finally {
     try { srv.kill('SIGKILL') } catch {}
   }
