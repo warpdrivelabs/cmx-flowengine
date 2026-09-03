@@ -152,6 +152,18 @@ async fn main() -> cmx_web_chassis::Result<()> {
                 Ok(())
             })
         })
+        // 钩子①b R4.2 多副本缓存：[redis] 已配置 → init_cache（有界重试，穷尽终止启动）+
+        // 失效频道订阅 + 定义/决策指纹轮询兜底；未配置 → 单副本模式（零行为变化，轮询
+        // 按 flow.def_cache_ttl_secs 显式配置决定是否启用）。在数据源之后、引擎之前——
+        // 订阅回调 flow_for_tenant 懒建运行时（OnceCell 单飞），与 engine 钩子并发安全。
+        .init("cache", |_meta| {
+            Box::pin(async {
+                cmx_flow_app::def_invalidate::init_flow_cache()
+                    .await
+                    .map_err(|e| anyhow::anyhow!("Redis 缓存初始化失败: {e}"))?;
+                Ok(())
+            })
+        })
         // 钩子② 起定时器 poller（内部 flow() 构建引擎单例：建表 + 注入 resolver/router +
         // 装载定义）与异步 Job 执行器（SKIP LOCKED 集群安全）。DB 不可达已在钩子① 探活
         // fail-fast；此处失败（建表/装载等）同样终止启动——带病启动端点只会全返错。

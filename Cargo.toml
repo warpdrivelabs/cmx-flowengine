@@ -62,6 +62,8 @@ cmx-flow-app = { path = "crates/cmx-flow-app", version = "0.1.12" }
 # —— 复用 cmx-container 基础设施（跨 workspace 路径；仍是 cmx-container 成员，非本库成员）——
 # tokio-postgres 并行 DB 层（多数据源池 / register_datasource / query_sql / 事务门面）
 cmx-database-pg = { path = "../cmx-container/crates/libs/cmx-infra/cmx-database-pg", version = "0.1.12" }
+# R4.2 多副本：Redis 缓存/失效广播（cmx-buffer；redis crate 已在编译图——cmx-database-pg 传递依赖）
+cmx-buffer = { path = "../cmx-container/crates/libs/cmx-infra/cmx-buffer", version = "0.1.12" }
 # 核心库（DataValue：强类型写入参数 / 查询结果读取）
 cmx-core = { path = "../cmx-container/crates/libs/cmx-core", version = "0.1.12" }
 # 通用 HTTP 服务骨架（chassis）：flow/report/mdm-server 共用的启动/日志/中间件/优雅关闭骨架

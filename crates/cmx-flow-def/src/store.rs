@@ -275,7 +275,10 @@ impl DefinitionStore for PgDefinitionStore {
     }
 
     async fn mark_published(&self, key: &str, version: i32) -> DefResult<()> {
-        let sql = "UPDATE cmx_flow_definition SET state = 'PUBLISHED', active_version = $1 WHERE key = $2";
+        // R4.2：必刷 updated_at——发布/激活是定义变更，指纹对账（def_invalidate）依赖
+        // 版本表 published_at + (key,active_version) 聚合可见；主表 updated_at 同步刷
+        // 保持「updated_at = 最后变更」语义（存量缺口顺手修复）。
+        let sql = "UPDATE cmx_flow_definition SET state = 'PUBLISHED', active_version = $1, updated_at = now() WHERE key = $2";
         let params = SqlParams::DataValues(vec![
             DataValue::Int(version as i64),
             DataValue::String(key.to_string()),

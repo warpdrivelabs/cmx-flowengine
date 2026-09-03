@@ -755,6 +755,7 @@ dependencies = [
  "async-trait",
  "axum",
  "chrono",
+ "cmx-buffer",
  "cmx-core",
  "cmx-database-pg",
  "cmx-engine-kit",

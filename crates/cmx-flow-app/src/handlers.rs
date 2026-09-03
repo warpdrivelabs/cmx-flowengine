@@ -712,7 +712,7 @@ pub struct PublishReq {
 /// pinned[version] 双写。rt.definitions 刷新按 **(key, version) 精确定位**替换，miss 才
 /// push——首个 key 命中槽替换在多版本并存时会错刷（如 activate(v1) 时把 [active v2,
 /// pinned v1] 刷成 [v1, v1] 丢失 v2 条目）。
-async fn hot_load_version(rt: &FlowRuntime, key: &str, version: i32) -> bool {
+pub(crate) async fn hot_load_version(rt: &FlowRuntime, key: &str, version: i32) -> bool {
     match rt.def_svc.get_version(key, version).await {
         Ok(Some(ver)) => match cmx_flow_bpmn::compile(&ver.bpmn_xml) {
             Ok(mut def) => {
@@ -757,6 +757,10 @@ fn ensure_publishable_xml(xml: &str) -> Result<()> {
     }
     let def = cmx_flow_bpmn::compile(xml)
         .map_err(|e| FlowError::bad_request(format!("BPMN 编译失败: {e}")))?;
+    // R4.2 拓扑闸：可编译但拓扑违规的定义此前能发布成功、却会让任何副本装载必失败
+    // （新发起 404 / 失效重装恒败）——发布前置拦截，堵「能发布不能装载」缺口。
+    cmx_flow_engine::Engine::<cmx_flow_store_pg::PgRuntimeStore>::check_topology(&def)
+        .map_err(|e| FlowError::bad_request(format!("BPMN 拓扑不支持: {e}")))?;
     crate::publish_gate::check_required_needs_strict(
         def.var_schema.as_ref(),
         def.var_validation.as_deref(),
@@ -793,6 +797,8 @@ pub async fn publish_definition(
         .map_err(def_err)?;
 
     let hot_loaded = hot_load_version(&rt, &key, version).await;
+    // R4.2：跨节点失效广播（本进程已热装载；其余副本按消息/指纹轮询收敛）。
+    crate::def_invalidate::notify_invalidate("definition", "upsert", &key, Some(version)).await;
 
     Ok(Json(ApiResp::ok(json!({
         "key": key,
@@ -872,6 +878,8 @@ pub async fn activate_definition_version(
         .map_err(def_err)?;
     // U3：激活即热装载该版本到运行引擎（与 publish 一致），无需重启。
     let hot_loaded = hot_load_version(&rt, &key, version).await;
+    // R4.2：跨节点失效广播（activate 切 active 指针，其余副本须经此感知）。
+    crate::def_invalidate::notify_invalidate("definition", "upsert", &key, Some(version)).await;
     Ok(Json(ApiResp::ok(json!({
         "key": key,
         "activeVersion": version,

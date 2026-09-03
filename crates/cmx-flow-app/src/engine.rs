@@ -185,6 +185,16 @@ pub async fn flow() -> crate::resp::Result<Arc<FlowRuntime>> {
     flow_for_tenant(&current_tenant()).await
 }
 
+/// 全部已建成租户运行时快照（R4.2 失效 poller 等跨租户遍历用；读锁短持有，cell 未建跳过）。
+pub(crate) async fn all_runtimes() -> Vec<Arc<FlowRuntime>> {
+    runtimes()
+        .read()
+        .await
+        .values()
+        .filter_map(|cell| cell.get().cloned())
+        .collect()
+}
+
 /// 取指定租户的运行时：per-tenant OnceCell 单飞懒建（首访注册数据源 + build_for 一次）。
 pub async fn flow_for_tenant(tenant: &str) -> crate::resp::Result<Arc<FlowRuntime>> {
     // 1) 取该租户的 cell（map 锁只护这一步，瞬时释放；不在锁内做 async build）。

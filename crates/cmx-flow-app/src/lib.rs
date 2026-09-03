@@ -27,6 +27,7 @@ pub mod collab;
 pub mod conditions;
 pub mod dashboard;
 pub mod decisions;
+pub mod def_invalidate;
 pub mod engine;
 pub mod events;
 pub mod event_admin;

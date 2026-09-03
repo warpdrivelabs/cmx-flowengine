@@ -72,3 +72,19 @@ ui_html_dir   = "web/ui-html"
 # 端点：/api/flow/v1/*（正式契约）+ /api/flow/*（旧,兼容并存）。
 # 文档：/api/flow/v1/openapi.json + /api/flow/v1/docs（swagger UI，免认证）。
 # 实时：/api/flow/v1/events（SSE 生命周期事件流，按租户过滤）。
+
+# —— R4.2 多副本缓存（2026-09-03，技术债 008）——
+# [redis] 段缺省 = 单副本模式（零行为变化）。多副本部署必须配置：定义/决策发布后经
+# pubsub 即时失效 + 指纹轮询兜底跨节点收敛；初始化有界重试（穷尽终止启动）。
+# key/频道统一 cmx:flow: 前缀；不同服务共用同一 Redis 实例时建议分 db 隔离。
+[redis]
+#url = "redis://192.168.1.14:6379/15"
+# 集群模式：mode = "cluster" + cluster_urls = ["redis://...:6379", "..."]
+# 初始化重试（默认 5s × 12 次 ≈ 1 分钟后放弃启动；测试可调小）：
+#retry_secs = 5
+#max_retries = 12
+
+[flow]
+# 定义/决策轮询指纹兜底周期（秒）。显式配置优先——未配置时：启用 Redis = 30 / 未启用 = 0（关）。
+# 置 0 关闭轮询；无 Redis 的纯轮询模式（多副本不推荐，仅 DB 对账收敛）可显式设小值。
+#def_cache_ttl_secs = 30

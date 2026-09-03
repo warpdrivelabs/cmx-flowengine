@@ -136,6 +136,24 @@ claim 宽容解析：`sub`→用户；租户 claim 缺省 `default`；角色接�
 
 端口/主机等框架级配置，`SERVER__*` env 覆盖（见 §11.3.5）；细节见 `cmx-web-chassis` 文档。
 
+### 11.4.5 `[redis]` — 多副本缓存（R4.2，2026-09-03 技术债 008）
+
+**段缺省 = 单副本模式**（零行为变化：进程内发布即时生效，无跨节点失效广播）。**多副本部署必须配置**——定义/决策发布后经 pubsub 即时失效 + 指纹轮询兜底跨节点收敛；初始化**有界重试**（穷尽终止启动——配了就是想要多副本，静默降级会造成正确性错觉）。
+
+| toml 键（`redis.*`） | 必要性 | 默认 | 说明 |
+|----------|--------|------|------|
+| `url` | 段内必须 | — | `redis://host:port/db`（flow 建议**独立 db**——dev 用 db15；db13 portal、db14 auth session 已占） |
+| `mode` / `cluster_urls` | 可选 | standalone | 集群模式见平台 `CONFIG_MANUAL.md` §Redis |
+| `retry_secs` / `max_retries` | 可选 | 5 / 12 | init 失败重试节奏（默认 ≈1 分钟后放弃启动；测试可调小） |
+
+key/频道统一 `cmx:flow:` 前缀（`cmx:flow:cache:invalidate` 频道）；失效消息含 `tenant`/`src`（db-per-tenant 定位 + 跳过自身）。字段全集见平台 `CONFIG_MANUAL.md`（`[redis]` 段为平台通用段，flow 语义如上）。
+
+配套 `[flow]` 键：
+
+| toml 键 | 默认 | 说明 |
+|----------|------|------|
+| `flow.def_cache_ttl_secs` | Redis 启用=30 / 未启用=0 | 定义/决策**指纹轮询兜底**周期（秒，正确性保障，独立于 Redis）。**显式配置优先**——置 0 关闭；无 Redis 纯轮询模式（多副本不推荐）可显式设小值 |
+
 ## 11.5 跨服务联动约定
 
 | 约定 | 两端 |

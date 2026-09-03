@@ -49,6 +49,8 @@ pub async fn register_decision(Json(req): Json<DecisionRegisterReq>) -> Result<J
         .map_err(crate::resp::biz_err)?;
     // 再热注册到运行引擎（求值即时生效）。
     rt.engine.register_decision(table);
+    // R4.2：跨节点失效广播（其余副本经消息/指纹轮询重装载）。
+    crate::def_invalidate::notify_invalidate("decision", "upsert", &key, None).await;
     Ok(Json(ApiResp::ok(
         json!({ "key": key, "rules": rules, "persisted": true }),
     )))
@@ -95,6 +97,8 @@ pub async fn delete_decision(Json(req): Json<DecisionKeyReq>) -> Result<Json<Api
         .await
         .map_err(crate::resp::biz_err)?;
     rt.engine.unregister_decision(&req.key);
+    // R4.2：跨节点失效广播（其余副本注销内存注册表）。
+    crate::def_invalidate::notify_invalidate("decision", "delete", &req.key, None).await;
     Ok(Json(ApiResp::ok(json!({ "key": req.key, "deleted": true }))))
 }
 
