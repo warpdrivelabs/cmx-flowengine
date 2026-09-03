@@ -6,12 +6,12 @@
 
 | 动作 | 端点 | 用途 | 台账 |
 |------|------|------|------|
-| 挂起 | `POST /instances/{id}/suspend` | 暂停实例，冻结所有办理 | — |
-| 恢复 | `POST /instances/{id}/resume` | 解冻 | — |
-| 跳转 | `POST /instances/{id}/jump` | 把令牌强制拉到某 userTask | `JUMP` |
-| 改变量 | `POST /instances/{id}/set-variables` | 修正实例变量（不推进） | — |
-| 重试异常 | `POST /instances/{id}/retry-incident` | serviceTask 失败后重跑 | — |
-| 取消 | `POST /instances/{id}/cancel` | 撤单/终止 | — |
+| 挂起 | `POST /instances/suspend`（body `{id}`） | 暂停实例，冻结所有办理 | — |
+| 恢复 | `POST /instances/resume`（body `{id}`） | 解冻 | — |
+| 跳转 | `POST /instances/jump`（body `{id, targetBpmnId}`） | 把令牌强制拉到某 userTask | `JUMP` |
+| 改变量 | `POST /instances/set-variables`（body `{id, variables}`） | 修正实例变量（不推进） | — |
+| 重试异常 | `POST /instances/retry-incident`（body `{id}`） | serviceTask 失败后重跑 | — |
+| 取消 | `POST /instances/cancel`（body `{id, reason?}`） | 撤单/终止 | — |
 
 内置**流程运维台**（`portal.flow.ops-console`）：explorer 实例列表（异常高亮）、content 详情 + 干预工具条、property 异常明细 + 流转台账。
 
@@ -143,7 +143,7 @@ curl -X POST http://127.0.0.1:8091/api/flow/v1/timers/trigger
 
 ## 9.8 统计大盘
 
-`GET /api/flow/v1/stats` 一次聚合全景（子查询失败降级为 0，保证总能出盘）：
+`POST /api/flow/v1/stats`（无 body）一次聚合全景（子查询失败降级为 0，保证总能出盘）：
 
 ```bash
 curl http://127.0.0.1:8091/api/flow/v1/stats
@@ -188,7 +188,7 @@ chassis 自带技术监控（免认证）：
 | `GET /_mon` | 技术监控页（系统内存/CPU/load/网络/磁盘 + DB 池 + 请求遥测） |
 | `GET /_mon/tech-stats` | 技术指标 JSON |
 | `GET /_mon/deps` | 依赖拓扑（flow 是单个内嵌依赖 `{key:"flow", mode:"embedded", proxiable:true}`） |
-| `GET /api/flow/v1/clients` | 客户端遥测（业务侧） |
+| `POST /api/flow/v1/clients` | 客户端遥测（业务侧） |
 
 ## 9.10b Prometheus 指标 `GET /api/flow/ops/metrics`（013）
 

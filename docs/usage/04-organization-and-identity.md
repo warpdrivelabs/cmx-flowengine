@@ -202,11 +202,11 @@ curl -X DELETE http://127.0.0.1:8091/api/flow/v1/identity/users/u_staff
 
 | 端点 | 作用 |
 |------|------|
-| `GET /identity/mode` | `{mode:"local"\|"external", editable}` |
-| `GET /identity/{entity}` | 列非归档行 `{items:[...]}` |
-| `POST /identity/{entity}` | upsert（external 模式返业务错误，只读） |
-| `DELETE /identity/{entity}/{id}` | 软删 |
-| `POST /identity/users/{id}/roles` | 全量设角色，body `{roleIds:[...]}` |
+| `POST /identity/mode` | `{mode:"local"\|"external", editable}` |
+| `POST /identity/list`（body `{entity}`） | 列非归档行 `{items:[...]}` |
+| `POST /identity/upsert`（body `{entity, data}`） | upsert（external 模式返业务错误，只读） |
+| `POST /identity/delete`（body `{entity, id}`） | 软删 |
+| `POST /identity/users/roles` | 全量设角色，body `{userId, roleIds:[...]}` |
 
 **能力边界**：内置模块提供组织/角色/岗位/用户 CRUD + 用户设角色。用户设岗位（`fid_user_position`）目前**无写入端点**（表被解析器读，但 store 只暴露 `set_user_roles`）；组织领导经组织 upsert 的 `leaderUserId` 设置。`path` 简化写成 `/{id}`，需要真实层级路径时应用侧重算（demo 用 `UPDATE fid_org SET path=...` 手工修）。
 

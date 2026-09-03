@@ -68,7 +68,7 @@ async fn event_write_gate_allows_service_identity() {
 #[tokio::test]
 async fn ops_gate_rejects_roleless_user() {
     let (status, body) = tenant::scope(ctx(Some("u1"), &[]), async {
-        call("POST", "/flow/instances/i-1/suspend", None).await
+        call("POST", "/flow/instances/suspend", Some(json!({"id": "i-1"}))).await
     }).await;
     assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
     assert!(body.contains("FLOW_ADMIN_REQUIRED"), "{body}");
@@ -79,7 +79,7 @@ async fn ops_gate_rejects_roleless_user() {
 async fn ops_gate_allows_admin_and_service() {
     for (user, roles) in [(Some("u1"), ["flow-admin"]), (None, ["service"])] {
         let (status, body) = tenant::scope(ctx(user, &roles), async {
-            call("POST", "/flow/instances/i-1/suspend", None).await
+            call("POST", "/flow/instances/suspend", Some(json!({"id": "i-1"}))).await
         }).await;
         assert_ne!(status, StatusCode::FORBIDDEN, "{body}");
         assert!(!body.contains("FLOW_ADMIN_REQUIRED"), "{body}");
@@ -90,7 +90,7 @@ async fn ops_gate_allows_admin_and_service() {
 #[tokio::test]
 async fn subflow_binding_write_gate_rejects_roleless_user() {
     let (status, body) = tenant::scope(ctx(Some("u1"), &[]), async {
-        call("POST", "/flow/subflow-bindings", Some(json!({
+        call("POST", "/flow/subflow-bindings/save", Some(json!({
             "calledKey": "mdm_cr", "targetKey": "mdm_cr_v2"
         }))).await
     }).await;
@@ -105,8 +105,8 @@ async fn subflow_binding_write_gate_rejects_roleless_user() {
 #[tokio::test]
 async fn reject_identity_mismatch_is_403() {
     let (status, body) = tenant::scope(ctx(Some("u1"), &[]), async {
-        call("POST", "/flow/tasks/t-1/reject", Some(json!({
-            "instanceId": "i-1", "fromUser": "u2"
+        call("POST", "/flow/tasks/reject", Some(json!({
+            "taskId": "t-1", "instanceId": "i-1", "fromUser": "u2"
         })))
             .await
     }).await;
@@ -167,7 +167,7 @@ async fn start_rejects_definition_outside_allowlist() {
         .with_system(Some("mdm".into()))
         .with_allowed_definition_keys(vec!["mdm_cr".into()]);
     let (status, body) = tenant::scope(c, async {
-        call("POST", "/flow/instances", Some(json!({ "definitionKey": "other_proc" })))
+        call("POST", "/flow/instances/start", Some(json!({ "definitionKey": "other_proc" })))
             .await
     }).await;
     assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
@@ -181,7 +181,7 @@ async fn start_rejects_failed_delegation_token() {
     let mut c = ctx(None, &["service"]);
     c.delegation_failed = true;
     let (status, body) = tenant::scope(c, async {
-        call("POST", "/flow/instances", Some(json!({ "definitionKey": "mdm_cr" })))
+        call("POST", "/flow/instances/start", Some(json!({ "definitionKey": "mdm_cr" })))
             .await
     }).await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");

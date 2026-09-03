@@ -337,10 +337,10 @@ curl -X POST http://127.0.0.1:8091/api/flow/v1/definitions/leave_request/publish
 | 操作 | 端点 |
 |------|------|
 | 列全部定义（设计器视图，含版本历史） | `GET /design/definitions` |
-| 取定义详情（可带 `?version=N` 看指定版本 XML） | `GET /definitions/{key}` |
-| 列版本 | `GET /definitions/{key}/versions` |
-| 激活某历史版本 | `POST /definitions/{key}/versions/{version}/activate` |
-| 删除某版本 | `DELETE /definitions/{key}/versions/{version}` |
+| 取定义详情（body 可带 `version` 看指定版本 XML） | `POST /definitions/detail` |
+| 列版本 | `POST /definitions/versions/list`（body `{key}`） |
+| 激活某历史版本 | `POST /definitions/versions/activate`（body `{key, version}`） |
+| 删除某版本 | `POST /definitions/versions/delete`（body `{key, version}`） |
 | 列可发起的顶层定义（供发起页下拉，含 `startFormKey`） | `GET /startable` |
 
 ### 查已部署定义（画图用）

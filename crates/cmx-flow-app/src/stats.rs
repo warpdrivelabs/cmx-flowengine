@@ -1,13 +1,12 @@
 //! 流程引擎监控统计（大盘数据源）。
 //!
-//! `GET /api/flow/v1/stats` —— 一次聚合引擎全状态 → JSON，供根路径监控大盘（dashboard.rs）轮询。
+//! `POST /api/flow/v1/stats` —— 一次聚合引擎全状态 → JSON，供根路径监控大盘（dashboard.rs）轮询。
 //! 全部只读 SQL（走 cmx-database-pg query_sql），按当前租户库聚合（多租户下各租户各自一份）。
 //!
 //! 维度：概览计数（实例/任务/定义/用户）、实例按状态、任务待办/已办、活跃定义分布、待办 top 办理人、
 //! 定时器作业、协作（抄送/意见/转签/子流程/会签）、近 30 天创建时间线、引擎运行时（租户/已装载定义）。
 
 use axum::Json;
-use axum::extract::Query;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -19,7 +18,8 @@ use crate::engine::current_flow_db_id;
 use crate::resp::{ApiResp, FlowError, Result};
 use crate::tenant::{current_tenant, in_scope};
 
-/// 聚合引擎全状态。任一子查询失败不致命（表可能未建）——降级为 0/空，保证大盘总能出。
+/// POST /stats —— 聚合引擎全状态（监控大盘数据源，无参）。
+/// 任一子查询失败不致命（表可能未建）——降级为 0/空，保证大盘总能出。
 pub async fn flow_stats() -> Result<Json<ApiResp<Value>>> {
     let db = current_flow_db_id();
 
@@ -186,10 +186,10 @@ pub async fn flow_stats() -> Result<Json<ApiResp<Value>>> {
     Ok(Json(ApiResp::ok(data)))
 }
 
-/// 节点耗时/瓶颈/SLA 分析查询参数（A6）。
+/// 节点耗时/瓶颈/SLA 分析请求（A6，POST body）。
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct NodeTimingQuery {
+pub struct NodeTimingReq {
     /// 可选：只统计某流程定义。空 = 全部。
     #[serde(default)]
     definition_key: Option<String>,
@@ -200,9 +200,9 @@ pub struct NodeTimingQuery {
 
 /// 节点耗时/瓶颈/SLA 分析（A6）—— 基于归档的 hi_task（节点级 created/completed/duration）。
 ///
-/// `GET /flow/analytics/node-timing?definitionKey=&slaSecs=`：按 node_bpmn_id 聚合
+/// `POST /flow/analytics/node-timing`（body: {definitionKey?, slaSecs?}）：按 node_bpmn_id 聚合
 /// count/avg/max/min 耗时（毫秒）+ 超 SLA 任务数，avg 降序（瓶颈在前）。全部只读，表未建降级空。
-pub async fn node_timing(Query(q): Query<NodeTimingQuery>) -> Result<Json<ApiResp<Value>>> {
+pub async fn node_timing(Json(q): Json<NodeTimingReq>) -> Result<Json<ApiResp<Value>>> {
     let db = current_flow_db_id();
     let sla_ms = q.sla_secs.unwrap_or(86_400).max(0) * 1000;
 
@@ -326,7 +326,8 @@ fn _stats_err(msg: impl Into<String>) -> FlowError {
 
 /// 明细下钻查询参数。
 #[derive(Debug, Deserialize)]
-pub struct DetailQuery {
+#[serde(rename_all = "camelCase")]
+pub struct StatsDetailReq {
     /// 维度：instanceState | definition | assignee | timelineDay | cc | comment | delegation | subprocess | multiInstance | timer。
     pub dim: String,
     /// 该维度的筛选键（如 state=ACTIVE、definition_key=credit_approval、assignee=mgr、day=08-05）。可空=全量。
@@ -340,7 +341,7 @@ pub struct DetailQuery {
 /// 明细下钻：按维度返回明细行列表。每行是一个对象（全字段），前端直接展开显示。
 ///
 /// 参数化（`$1` 绑定 key）防注入；维度白名单固定 SQL，key 只作数据值绑定。
-pub async fn stats_detail(Query(q): Query<DetailQuery>) -> Result<Json<ApiResp<Value>>> {
+pub async fn stats_detail(Json(q): Json<StatsDetailReq>) -> Result<Json<ApiResp<Value>>> {
     let db = current_flow_db_id();
     let limit = q.limit.unwrap_or(200).clamp(1, 1000);
     let key = q.key.clone().unwrap_or_default();

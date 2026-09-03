@@ -11,11 +11,26 @@
 | `/api/flow/v1/...` | 正式契约（headless 版本化） | ✅ 新集成一律用 v1 |
 | `/api/flow/...` | 历史兼容（零回归并存） | 老代码可继续用 |
 
-例：办结任务 = `POST /api/flow/v1/tasks/{id}/complete`（= `POST /api/flow/tasks/{id}/complete`）。
+例：办结任务 = `POST /api/flow/v1/tasks/complete`（= `POST /api/flow/tasks/complete`）。
 
 **唯一例外**：SSE 事件流 `GET /api/flow/v1/events` 只在 v1 下。
 
-## 6.2 统一信封
+## 6.2 路由契约（R3 · 2026-09-03 收敛）
+
+**全部业务端点为 `POST + JSON body`**（零可变路径段、零 DELETE/PUT/PATCH；资源标识与过滤参数一律进 body）。GET 仅剩例外清单：
+
+| GET 端点 | 保留原因 |
+|----------|----------|
+| `GET /metrics` | Prometheus 抓取惯例 |
+| `GET /events`、`GET /design/collab` | SSE——EventSource API 只能 GET |
+
+> **破坏性变更声明**：收敛前的 Path Variable 路由（`/instances/{id}` 等 45 条）、GET 读接口（53 条）、DELETE（8 条）**已全部移除**，不留兼容层。旧调用方一次性迁移到本篇契约（前端资产 / cmx-flow-sdk / worker-sdk / mdm 已同步完成）。
+
+**请求体统一 camelCase**——收敛时已消灭历史的 snake_case 端点（claim/transfer/delegate/addsign 原 `instance_id` 等字段名全部改驼峰）。
+
+路由表与 OpenAPI 文档由 `cmx-flow-app/src/lib.rs::route_defs` **单一真源派生**（新增路由自动进文档，漏登会被单测拦截）。
+
+## 6.3 统一信封
 
 ### 成功
 
@@ -40,7 +55,7 @@
 
 > ⚠ **软失败仍是 HTTP 200 code:0**：BPMN 校验、条件语法校验等把结果放在 `data.valid` 里（`{valid:false, error}`），不走错误信封。集成时判 `data.valid` 而非 HTTP 状态。
 
-## 6.3 鉴权
+## 6.4 鉴权
 
 `auth.mode`（toml `[auth]` 段，env 覆盖 `AUTH__MODE`）：
 
@@ -57,130 +72,180 @@
 
 ### 免认证路径
 
-`/`（大盘 HTML）、`/api/flow/v1/docs`（Swagger UI）、`/api/flow/v1/openapi.json`、前端页面路由、`/_mon*`（技术监控）。**无 `/health` 端点**——健康探测用 `GET /api/flow/v1/definitions`。
+`/`（大盘 HTML）、`/api/flow/v1/docs`（Swagger UI）、`/api/flow/v1/openapi.json`、前端页面路由、`/_mon*`（技术监控）。**无 `/health` 端点**——健康探测用 `POST /api/flow/v1/definitions/list`。
 
-## 6.4 请求体命名法（务必注意）
+## 6.5 全量路由表（111 条业务端点 + 例外）
 
-大多数请求体是 **camelCase**（如 `instanceId`）。但**以下端点是 snake_case**（历史原因，字段名即 JSON 键）：
+METHOD | PATH（相对前缀，前缀 = `/api/flow/v1` 或 `/api/flow`）| 说明
 
-| 端点 | snake_case 字段 |
-|------|----------------|
-| `POST /tasks/{id}/claim` | `instance_id`, `user_id` |
-| `POST /tasks/{id}/transfer` | `instance_id`, `from_user`, `to_user`, `reason` |
-| `POST /tasks/{id}/delegate` | `instance_id`, `from_user`, `to_user`, `reason` |
-| `POST /tasks/{id}/addsign` | `instance_id`, `from_user`, `to_user`, `before`, `reason` |
-| `GET /cc`（query） | `user`, `unread` |
-| `GET /stats/detail`（query） | `dim`, `key`, `limit` |
-| `GET /definitions/{key}`（query） | `version` |
+### 定义（12）
 
-其余全部 camelCase。逐端点在下文标注。
+| M | PATH | body | 说明 |
+|---|------|------|------|
+| POST | `/definitions/list` | — | 列已装载定义（画图用） |
+| POST | `/design/definitions` | — | 列定义（设计器视图，含版本历史） |
+| POST | `/definitions/draft` | `{name, domain?, …, bpmnXml}` | 存草稿 |
+| POST | `/definitions/validate` | `{xml}` | 校验 BPMN |
+| POST | `/definitions/simulate` | `{bpmnXml? \| key?+version?…}` | 设计态模拟试跑 |
+| POST | `/definitions/detail` | `{key, version?}` | 定义详情 |
+| POST | `/definitions/variables` | `{key, version?}` | 变量声明 + 摊平路径 |
+| POST | `/definitions/variables/validate` | `{schema}` | 校验变量声明 shape |
+| POST | `/definitions/publish` | `{key, note?, publishedBy?}` | 发布（版本+1，热装载） |
+| POST | `/definitions/versions/list` | `{key}` | 列版本 |
+| POST | `/definitions/versions/activate` | `{key, version}` | 激活版本 |
+| POST | `/definitions/versions/delete` | `{key, version}` | 删版本 |
 
-## 6.5 全量路由表（62 条）
+### 实例（22）
 
-METHOD | PATH（相对前缀，前缀 = `/api/flow/v1` 或 `/api/flow`） | 说明 | 详见
+| M | PATH | body | 说明 |
+|---|------|------|------|
+| POST | `/instances/start` | `{definitionKey, businessKey?, orgId?, dimensions?, variables?, bizLink?}` | 发起实例 |
+| POST | `/instances/query` | `{definitionKey?, state?, initiator?, keyword?, page?, pageSize?}` | 实例清单分页 |
+| POST | `/instances/detail` | `{id}` | 实例详情 |
+| POST | `/instances/children` | `{id}` | 子实例 |
+| POST | `/instances/activities` | `{id}` | 活动历史（A6） |
+| POST | `/instances/cancel` | `{id, reason?}` | 取消/撤单 |
+| POST | `/instances/withdraw` | `{id, user, reason?}` | 撤回/取回 |
+| POST | `/instances/withdrawable` | `{id, user}` | 是否可撤回 |
+| POST | `/instances/retry-incident` | `{id, variables?}` | 重试异常 |
+| POST | `/instances/set-variables` | `{id, variables}` | 改变量 |
+| POST | `/instances/suspend` | `{id}` | 挂起 |
+| POST | `/instances/resume` | `{id}` | 恢复 |
+| POST | `/instances/jump` | `{id, targetBpmnId, reason?}` | 自由跳转 |
+| POST | `/instances/migrate` | `{instanceId, targetDefinitionKey, activityMappings?}` | 实例迁移 |
+| POST | `/instances/migrate/validate` | 同上 | 迁移干运行校验 |
+| POST | `/instances/variables` | `{id}` | 读实例变量 |
+| POST | `/instances/variables/history` | `{id, limit?}` | 变量变更历史 |
+| POST | `/instances/biz` | `{id}` | 关联业务单据 |
+| POST | `/instances/comments` | `{id}` | 审批意见 |
+| POST | `/biz/instances` | `{bizTable, bizId}` | 按业务单据反查实例 |
+| POST | `/admin/var-history/sweep` | `{days?}` | 变量历史 TTL 归档 |
+| POST | `/timers/trigger` | — | 手动触发到期定时器 |
 
-### 定义
+### 任务与待办（17）
 
-| M | PATH | 说明 |
-|---|------|------|
-| GET | `/definitions` | 列已部署定义（画图用） |
-| GET | `/design/definitions` | 列定义（设计器视图，含版本历史） |
-| POST | `/definitions/draft` | 存草稿 |
-| POST | `/definitions/validate` | 校验 BPMN |
-| GET | `/definitions/{key}` | 定义详情（`?version=N`） |
-| POST | `/definitions/{key}/publish` | 发布（版本+1，热装载） |
-| GET | `/definitions/{key}/versions` | 列版本 |
-| POST | `/definitions/{key}/versions/{version}/activate` | 激活版本 |
-| DELETE | `/definitions/{key}/versions/{version}` | 删版本 |
-| GET | `/startable` | 列可发起定义 |
+| M | PATH | body | 说明 |
+|---|------|------|------|
+| POST | `/tasks/my` | `{assignee, kind?, keyword?, definitionKey?, nodeBpmnId?, page?, pageSize?}` | 我的待办 |
+| POST | `/todos/initiated` | `{user?, …, page?, pageSize?}` | 我发起的 |
+| POST | `/todos/cc` | `{user?, …}` | 抄送我的 |
+| POST | `/todos/done` | `{user?, …}` | 我已办 |
+| POST | `/todos/filters` | — | 待办筛选器（定义/节点） |
+| POST | `/tasks/complete` | `{taskId, instanceId, variables?, decision?, comment?, operator?}` | 办结（提交） |
+| POST | `/tasks/reject` | `{taskId, instanceId, fromUser?, targetBpmnId?, reason?, variables?}` | 退回/驳回 |
+| POST | `/tasks/reject-targets` | `{taskId, instanceId}` | 合法退回目标 |
+| POST | `/tasks/claim` | `{taskId, instanceId, userId}` | 认领 |
+| POST | `/tasks/transfer` | `{taskId, instanceId, fromUser, toUser, reason?}` | 转办 |
+| POST | `/tasks/delegate` | `{taskId, instanceId, fromUser, toUser, reason?}` | 委派 |
+| POST | `/tasks/addsign` | `{taskId, instanceId, fromUser, toUser, before?, reason?}` | 加签 |
+| POST | `/tasks/urge` | `{taskId, instanceId, fromUser?, message?}` | 催办 |
+| POST | `/messages/correlate` | `{messageName, instanceId?, correlationKey?, variables?}` | 相关消息（唤醒等待令牌） |
+| POST | `/cc` | `{user, unread?}` | 抄送我的（旧） |
+| POST | `/cc/read` | `{ccId}` | 标记抄送已读 |
+| POST | `/users` | `{keyword?, limit?}` | 列用户（IAM） |
 
-### 实例
+### 表单（5）
 
-| M | PATH | 说明 |
-|---|------|------|
-| GET | `/instances` | 列实例 |
-| POST | `/instances` | 发起实例 |
-| GET | `/instances/{id}` | 实例详情 |
-| GET | `/instances/{id}/children` | 子实例 |
-| POST | `/instances/{id}/cancel` | 取消/撤单 |
-| POST | `/instances/{id}/retry-incident` | 重试异常 |
-| POST | `/instances/{id}/set-variables` | 改变量 |
-| POST | `/instances/{id}/suspend` | 挂起 |
-| POST | `/instances/{id}/resume` | 恢复 |
-| POST | `/instances/{id}/jump` | 跳转 |
-| GET | `/instances/{id}/variables` | 变量 |
-| GET | `/instances/{id}/biz` | 关联业务单据 |
-| GET | `/instances/{id}/comments` | 审批意见 |
-| GET | `/biz/{table}/{bizId}/instances` | 按业务单据反查实例 |
+| M | PATH | body | 说明 |
+|---|------|------|------|
+| POST | `/forms/query` | — | 列表单绑定 |
+| POST | `/forms/save` | `{formKey, kind, …}` | 存表单绑定 |
+| POST | `/forms/detail` | `{formKey}` | 单个表单绑定 |
+| POST | `/forms/delete` | `{formKey}` | 删表单绑定（被定义引用拒绝） |
+| POST | `/startable` | — | 列可发起定义 |
 
-### 任务与待办
+### 子流程路由 / 维度（8）
 
-| M | PATH | 说明 |
-|---|------|------|
-| GET | `/tasks/my` | 我的待办 |
-| GET | `/todos/initiated` | 我发起的 |
-| GET | `/todos/cc` | 抄送我的 |
-| GET | `/todos/done` | 我已办 |
-| GET | `/todos/filters` | 待办筛选器（定义/节点） |
-| POST | `/tasks/{id}/complete` | 办结（提交） |
-| POST | `/tasks/{id}/reject` | 退回/驳回 |
-| POST | `/tasks/{id}/claim` | 认领 |
-| POST | `/tasks/{id}/transfer` | 转办 |
-| POST | `/tasks/{id}/delegate` | 委派 |
-| POST | `/tasks/{id}/addsign` | 加签 |
-| POST | `/tasks/{id}/urge` | 催办 |
+| M | PATH | body | 说明 |
+|---|------|------|------|
+| POST | `/orgs` | — | 列组织树 |
+| POST | `/dimensions` | — | 列可选路由维度 |
+| POST | `/dimensions/entries` | `{dimKey}` | 维度条目 |
+| POST | `/dimensions/ancestors` | `{dimKey?, dimValue}` | 维度祖先链（裸 JSON） |
+| POST | `/identity/resolve` | `{kind, value?, initiator?, orgId?}` | 身份解析 |
+| POST | `/subflow-bindings/save` | `{calledKey, dimKey?, dimValue?, targetKey, enabled?}` | 存子流程绑定 |
+| POST | `/subflow-bindings/list` | `{calledKey}` | 列绑定 |
+| POST | `/subflow-bindings/delete` | `{id}` | 删绑定 |
 
-### 消息 / 抄送 / 定时器 / 用户
+### 条件 / 决策（8）
 
-| M | PATH | 说明 |
-|---|------|------|
-| POST | `/messages/correlate` | 相关消息（唤醒等待令牌） |
-| GET | `/users` | 列用户（IAM） |
-| GET | `/cc` | 抄送我的（旧） |
-| POST | `/cc/{id}/read` | 标记抄送已读 |
-| POST | `/timers/trigger` | 手动触发到期定时器 |
+| M | PATH | body | 说明 |
+|---|------|------|------|
+| POST | `/conditions/eval` | `{expr, variables?}` | 条件试算 |
+| POST | `/conditions/validate` | `{expr}` | 条件校验 |
+| POST | `/conditions/functions` | — | 内置函数目录 |
+| POST | `/decisions/register` | `{table, updatedBy?}` | 注册决策表 |
+| POST | `/decisions/list` | — | 决策表元数据列表 |
+| POST | `/decisions/detail` | `{key}` | 决策表全表 |
+| POST | `/decisions/delete` | `{key}` | 删决策表 |
+| POST | `/decisions/evaluate` | `{table, variables?}` | 决策表试算 |
 
-### 表单 / 组织 / 子流程绑定
+### 身份（local 模式，5）
 
-| M | PATH | 说明 |
-|---|------|------|
-| GET | `/forms` | 列表单绑定 |
-| POST | `/forms` | 存表单绑定 |
-| GET | `/forms/{key}` | 单个表单绑定 |
-| GET | `/orgs` | 列组织树 |
-| POST | `/subflow-bindings` | 存子流程组织绑定 |
-| GET | `/subflow-bindings/{key}` | 列绑定 |
-| DELETE | `/subflow-bindings/id/{id}` | 删绑定 |
+| M | PATH | body | 说明 |
+|---|------|------|------|
+| POST | `/identity/mode` | — | 身份模式 |
+| POST | `/identity/list` | `{entity}` | 列（orgs/roles/positions/users） |
+| POST | `/identity/upsert` | `{entity, data}` | upsert |
+| POST | `/identity/delete` | `{entity, id}` | 软删 |
+| POST | `/identity/users/roles` | `{userId, roleIds?}` | 设用户角色 |
 
-### 条件 / 决策
+### 异步作业 / 死信（7）
 
-| M | PATH | 说明 |
-|---|------|------|
-| POST | `/conditions/eval` | 条件试算 |
-| POST | `/conditions/validate` | 条件校验 |
-| GET | `/conditions/functions` | 内置函数目录 |
-| POST | `/decisions` | 注册决策表 |
-| POST | `/decisions/evaluate` | 决策表试算 |
+| M | PATH | body | 说明 |
+|---|------|------|------|
+| POST | `/async-jobs/acquire` | `{workerId, topic?, lockSecs?, limit?}` | worker 抢占作业 |
+| POST | `/async-jobs/complete` | `{jobId, variables?}` | 作业完成回调 |
+| POST | `/async-jobs/fail` | `{jobId, error?}` | 作业失败回调 |
+| POST | `/external-worker/jobs/acquire` | `{workerId, topic, lockSecs?, limit?}` | 外部 Worker 按 topic 拉取 |
+| POST | `/dead-letter-jobs/list` | — | 死信列表 |
+| POST | `/dead-letter-jobs/retry` | `{jobId}` | 死信重投 |
+| POST | `/dead-letter-jobs/discard` | `{jobId}` | 死信丢弃 |
 
-### 身份（local 模式）
+### 统计 / 监控 / 事件订阅 / 运维（27）
 
-| M | PATH | 说明 |
-|---|------|------|
-| GET | `/identity/mode` | 身份模式 |
-| GET | `/identity/{entity}` | 列（orgs/roles/positions/users） |
-| POST | `/identity/{entity}` | upsert |
-| DELETE | `/identity/{entity}/{id}` | 软删 |
-| POST | `/identity/users/{id}/roles` | 设用户角色 |
+| M | PATH | body | 说明 |
+|---|------|------|------|
+| POST | `/stats` | — | 聚合统计（大盘） |
+| POST | `/analytics/node-timing` | `{definitionKey?, slaSecs?}` | 节点耗时分析 |
+| POST | `/stats/detail` | `{dim, key?, limit?}` | 统计下钻 |
+| POST | `/clients` | — | 客户端遥测 |
+| POST | `/event-subscribers/query` | `{page?, …}` | 订阅者分页 |
+| POST | `/event-subscribers/detail` | `{id}` | 订阅者详情 |
+| POST | `/event-subscribers/save` | `{id?, name, channel, …}` | 新建/更新订阅者 |
+| POST | `/event-subscribers/delete` | `{id}` | 删订阅者 |
+| POST | `/event-subscribers/set-active` | `{id, active}` | 启停订阅者 |
+| POST | `/event-subscribers/test` | `{id}` | 测试投递 |
+| POST | `/event-subscribers/channels` | — | 可用通道 |
+| POST | `/event-subscribers/rules/preview` | `{rules, …}` | 规则预演 |
+| POST | `/event-subscribers/rebuild` | `{sinceDays?, …}` | 缺行补发 |
+| POST | `/event-deliveries/query` | `{subscriberId?, state?, …}` | 投递流水分页 |
+| POST | `/event-deliveries/stats` | `{sinceDays?, …}` | 投递统计 |
+| POST | `/event-deliveries/retry` | `{ids \| …}` | 死信重发 |
+| POST | `/event-deliveries/skip` | `{ids \| …}` | 死信处置 |
+| POST | `/event-deliveries/purge` | `{beforeDays?}` | 清理终态行 |
+| POST | `/definition-groups` | — | 流程分组列表 |
+| POST | `/definition-groups/save` | `{id?, name, …}` | 存分组 |
+| POST | `/definition-groups/delete` | `{id}` | 删分组 |
+| POST | `/definitions/query` | `{key?, name?, state?, groupId?, …}` | 定义分页（事件订阅视角） |
+| POST | `/definitions/set-group` | `{keys, groupId?}` | 批量设分组 |
+| POST | `/jobs/query` | `{instanceId?, …}` | 定时器作业清单 |
+| POST | `/incidents/query` | `{state?, …}` | 故障清单 |
+| GET | `/metrics` | — | **例外**：Prometheus text 指标 |
+| GET | `/events` | — | **例外（仅 v1）**：SSE 事件流 |
 
-### 统计 / 监控 / 事件
+### v1 专属（7）
 
-| M | PATH | 说明 |
-|---|------|------|
-| GET | `/stats` | 聚合统计（大盘） |
-| GET | `/analytics/node-timing` | 节点耗时分析 |
-| GET | `/stats/detail` | 统计下钻 |
-| GET | `/clients` | 客户端遥测 |
-| GET | `/events` | **SSE 事件流（仅 v1）** |
+| M | PATH | body | 说明 |
+|---|------|------|------|
+| GET | `/events` | — | SSE 生命周期事件流 |
+| POST | `/sse/ticket` | — | SSE 一次性票据 |
+| GET | `/design/collab` | — | 设计器协同 SSE |
+| POST | `/design/presence/join` | `{defKey, user}` | 协同加入 |
+| POST | `/design/presence/heartbeat` | `{defKey, user}` | 协同心跳 |
+| POST | `/design/presence/select` | `{defKey, user, nodeIds?}` | 选中上报 |
+| POST | `/design/presence/leave` | `{defKey, user}` | 协同离开 |
+| POST | `/design/op` | `{defKey, user, op}` | 协同操作广播 |
 
 ## 6.6 三个共享响应视图
 
@@ -203,7 +268,7 @@ METHOD | PATH（相对前缀，前缀 = `/api/flow/v1` 或 `/api/flow`） | 说�
     "elementValue":null,
     "candidates":[ {"userId":"…","type":"USER|ROLE|POSITION|ORG|ORG_LEADER|INITIATOR|INITIATOR_LEADER","ref":"…"} ],
     "completed": false
-  } ],
+  }],
   "activeNodes": ["…"],
   "jobs": [ {"boundaryBpmnId":"…","cancelActivity":true,"dueAt":"…"} ],
   "ccRecords": [ {"toUserId":"…","nodeBpmnId":"…","read":false} ],
@@ -230,7 +295,7 @@ METHOD | PATH（相对前缀，前缀 = `/api/flow/v1` 或 `/api/flow`） | 说�
 
 ## 6.7 逐端点：定义
 
-### `POST /definitions/draft` — 存草稿（camelCase）
+### `POST /definitions/draft` — 存草稿
 
 ```jsonc
 // 请求
@@ -240,29 +305,29 @@ METHOD | PATH（相对前缀，前缀 = `/api/flow/v1` 或 `/api/flow`） | 说�
 { "key":"leave_request", "name":"请假审批", "state":"DRAFT", "activeVersion":0 }
 ```
 
-### `POST /definitions/validate` — 校验（camelCase）
+### `POST /definitions/validate` — 校验
 
-请求 `{ "bpmnXml":"<?xml ...>" }` → `data`：`{valid:true, key}` 或 `{valid:false, error}`（均 HTTP 200 code:0）。
+请求 `{ "xml":"<?xml ...>" }` → `data`：`{valid:true, key}` 或 `{valid:false, error}`（均 HTTP 200 code:0）。
 
-### `GET /definitions/{key}` — 详情
+### `POST /definitions/detail` — 详情
 
-query `?version=N`（可选，snake 无关，键名 `version`）。`data`：`{key,name,domain,application,module,category,state,activeVersion,shownVersion,versions:[{version,note,publishedAt,publishedBy}],bpmnXml,updatedAt}`。
+body `{key, version?}`（`version` 缺省看草稿）。`data`：`{key,name,domain,application,module,category,state,activeVersion,shownVersion,versions:[{version,note,publishedAt,publishedBy}],bpmnXml,updatedAt}`。
 
-### `POST /definitions/{key}/publish` — 发布（camelCase）
+### `POST /definitions/publish` — 发布
 
-请求 `{note?, publishedBy?}` → `data`：`{key, version, hotLoaded:true, note}`。
+请求 `{key, note?, publishedBy?}` → `data`：`{key, version, hotLoaded:true, note}`。
 
-### `GET /design/definitions` — 设计器列表
+### `POST /design/definitions` — 设计器列表
 
 `data`：`{definitions:[{key,name,domain,application,module,state,activeVersion,versionCount,versions:[…],startable}]}`。
 
-### `GET /startable` — 可发起定义
+### `POST /startable` — 可发起定义
 
 `data`：`{definitions:[{key,name,startFormKey}]}`。
 
 ## 6.8 逐端点：实例
 
-### `POST /instances` — 发起（camelCase）
+### `POST /instances/start` — 发起
 
 ```jsonc
 {
@@ -277,96 +342,88 @@ query `?version=N`（可选，snake 无关，键名 `version`）。`data`：`{ke
 → `instance_view`。`bizLink` 用于绑定业务单据（见 [08](08-external-integration.md)）；绑定失败会回滚（取消）实例。
 业务变量一律走 `variables`（顶层 `applicant/amount/approvers` 扁平字段垫片已于 2026-09-03 下线——仓内零调用方）。
 
-### `GET /instances` — 列实例
+### `POST /instances/query` — 实例清单分页
 
-`data`：`{instances:[summary_view]}`。
+body `{definitionKey?, state?, initiator?, keyword?, page?, pageSize?}` → `{rows:[summary_view], total, page, pageSize}`。
 
-### `GET /instances/{id}` — 详情 → `instance_view`
+### `POST /instances/detail` — 详情（body `{id}`）→ `instance_view`
 
-### `GET /instances/{id}/children` — 子实例 → `{children:[instance_view]}`
+### `POST /instances/children` — 子实例（body `{id}`）→ `{children:[instance_view]}`
 
-### `GET /instances/{id}/variables` — 变量（裸对象）
+### `POST /instances/variables` — 变量（body `{id}`，裸对象）
 
 `data` = 实例变量 JSON 对象本身（不再套一层）。
 
-### `GET /instances/{id}/biz` — 关联单据 → `{links:[{bizTable,bizId,bizKey,role}]}`
+### `POST /instances/biz` — 关联单据（body `{id}`）→ `{links:[{bizTable,bizId,bizKey,role}]}`
 
-### `GET /instances/{id}/comments` — 审批意见 → `{comments:[{taskId,nodeBpmnId,userId,decision,comment,createdAt}]}`
+### `POST /instances/comments` — 审批意见（body `{id}`）→ `{comments:[{taskId,nodeBpmnId,userId,decision,comment,createdAt}]}`
 
-### `GET /biz/{table}/{bizId}/instances` — 按单据反查 → `{instances:[{instanceId,definitionKey,state,businessKey,role}]}`
+### `POST /biz/instances` — 按单据反查（body `{bizTable, bizId}`）→ `{instances:[{instanceId,definitionKey,state,businessKey,role}]}`
 
 实例的运维动作（cancel / retry-incident / set-variables / suspend / resume / jump）见 [09](09-operations-and-admin.md)。
 
 ## 6.9 逐端点：任务办理
 
-以下端点全部返回 `instance_view`。**注意命名法**（camel vs snake 已在 §6.4 标注）。场景化说明见 [07](07-task-operations.md)。
+以下端点全部返回 `instance_view`，请求体统一 camelCase。场景化说明见 [07](07-task-operations.md)。
 
-### `POST /tasks/{id}/complete` — 办结（camelCase）
+### `POST /tasks/complete` — 办结
 
 ```jsonc
-{ "instanceId":"…", "variables":{…}, "decision":"agree", "comment":"同意" }
+{ "taskId":"…", "instanceId":"…", "variables":{…}, "decision":"agree", "comment":"同意" }
 ```
 
-### `POST /tasks/{id}/reject` — 退回（camelCase）
+### `POST /tasks/reject` — 退回
 
 ```jsonc
-{ "instanceId":"…", "fromUser":"财务", "targetBpmnId":"mgr", "reason":"金额存疑", "variables":{…} }
+{ "taskId":"…", "instanceId":"…", "fromUser":"财务", "targetBpmnId":"mgr", "reason":"金额存疑", "variables":{…} }
 ```
 
 `targetBpmnId` 省略 → 退回直接前驱用户任务。
 
-### `POST /tasks/{id}/claim` — 认领（⚠ snake_case）
+### `POST /tasks/claim` — 认领
 
 ```jsonc
-{ "instance_id":"…", "user_id":"u_staff" }
+{ "taskId":"…", "instanceId":"…", "userId":"u_staff" }
 ```
 
-### `POST /tasks/{id}/transfer` — 转办（⚠ snake_case）
+### `POST /tasks/transfer` — 转办 / `POST /tasks/delegate` — 委派
 
 ```jsonc
-{ "instance_id":"…", "from_user":"张三", "to_user":"李四", "reason":"我出差" }
+{ "taskId":"…", "instanceId":"…", "fromUser":"张三", "toUser":"李四", "reason":"我出差" }
 ```
 
-### `POST /tasks/{id}/delegate` — 委派（⚠ snake_case，同 transfer 结构）
-
-### `POST /tasks/{id}/addsign` — 加签（⚠ snake_case）
+### `POST /tasks/addsign` — 加签
 
 ```jsonc
-{ "instance_id":"…", "from_user":"张三", "to_user":"王五", "before":true, "reason":"请先过目" }
+{ "taskId":"…", "instanceId":"…", "fromUser":"张三", "toUser":"王五", "before":true, "reason":"请先过目" }
 ```
 
 `before` 缺省 true（向前加签）。
 
-### `POST /tasks/{id}/urge` — 催办（camelCase）
+### `POST /tasks/urge` — 催办
 
 ```jsonc
-{ "instanceId":"…", "fromUser":"boss", "message":"尽快处理" }
+{ "taskId":"…", "instanceId":"…", "fromUser":"boss", "message":"尽快处理" }
 ```
 
 ## 6.10 逐端点：待办清单
 
-### `GET /tasks/my` — 我的待办（query，camelCase）
+### `POST /tasks/my` — 我的待办
 
-| query 参数 | 默认 | 说明 |
-|-----------|------|------|
-| `assignee` | 必填 | 办理人 |
-| `kind` | `todo` | `todo`（我的待办）\| `claimable`（待认领）\| `all` |
-| `keyword` | | 关键词 |
-| `definitionKey` / `nodeBpmnId` | | 过滤 |
-| `page` / `pageSize` | 1 / 20 | 分页 |
+body `{assignee(必填), kind?(todo|claimable|all), keyword?, definitionKey?, nodeBpmnId?, page?, pageSize?}`。
 
 `data`：`{tasks:[{taskId,instanceId,nodeBpmnId,nodeName,definitionKey,definitionName,businessKey,formKey,formMode,formFields,bizTable,bizId,applicant,amount,claimable,createdAt}], total, page, pageSize}`。
 
-### `GET /todos/initiated` | `/todos/cc` | `/todos/done` — （query，camelCase）
+### `POST /todos/initiated` | `/todos/cc` | `/todos/done`
 
-query `{user?, keyword?, definitionKey?, nodeBpmnId?, state?, page?, pageSize?}`。`data`：`{tasks:[{taskId,instanceId,nodeBpmnId,nodeName,definitionKey,businessKey,state,currentNode,formKey,formMode,bizTable,bizId,applicant,amount,createdAt}], total, page, pageSize}`。
+body `{user?, keyword?, definitionKey?, nodeBpmnId?, state?, page?, pageSize?}`。`data`：`{tasks:[{taskId,instanceId,nodeBpmnId,nodeName,definitionKey,businessKey,state,currentNode,formKey,formMode,bizTable,bizId,applicant,amount,createdAt}], total, page, pageSize}`。
 
-### `GET /todos/filters` — 筛选器 → `{definitions:[{key,name,nodes:[{id,name}]}]}`（仅 userTask 节点）
+### `POST /todos/filters` — 筛选器 → `{definitions:[{key,name,nodes:[{id,name}]}]}`（仅 userTask 节点）
 
 ## 6.11 逐端点：表单绑定
 
-### `GET /forms` → `{bindings:[form_binding]}`
-### `POST /forms` — 存绑定（camelCase）
+### `POST /forms/query` → `{bindings:[form_binding]}`
+### `POST /forms/save` — 存绑定
 
 ```jsonc
 { "formKey":"pay.review", "kind":"native",
@@ -377,7 +434,7 @@ query `{user?, keyword?, definitionKey?, nodeBpmnId?, state?, page?, pageSize?}`
 
 → `{formKey}`。`form_binding` = `{formKey,kind,nativePage,nativeView,htmlPage,bizTable,domain,application,module,file,pkField,title,workspaceNode}`。
 
-### `GET /forms/{key}` → 单个 `form_binding` 或 `null`
+### `POST /forms/detail`（body `{formKey}`）→ 单个 `form_binding` 或 `null`
 
 ## 6.12 逐端点：条件 / 决策 / 身份 / 组织 / 子流程绑定
 
@@ -385,20 +442,23 @@ query `{user?, keyword?, definitionKey?, nodeBpmnId?, state?, page?, pageSize?}`
 
 | 端点 | 请求 | 响应 data |
 |------|------|-----------|
-| `POST /conditions/eval` | `{expr, variables}`（snake 无关，键 expr/variables） | `{expr, result, truthy}`；错误→业务错 |
+| `POST /conditions/eval` | `{expr, variables}` | `{expr, result, truthy}`；错误→业务错 |
 | `POST /conditions/validate` | `{expr}` | `{valid}` 或 `{valid:false,error}` |
-| `GET /conditions/functions` | — | `{functions:[{name,category,arity,desc}]}` |
-| `POST /decisions` | 完整决策表 JSON | `{key, rules}`；校验不过→业务错 |
+| `POST /conditions/functions` | — | `{functions:[{name,category,arity,desc}]}` |
+| `POST /decisions/register` | `{table, updatedBy?}` | `{key, rules}`；校验不过→业务错 |
+| `POST /decisions/list` | — | `{total, decisions:[…元数据]}` |
+| `POST /decisions/detail` | `{key}` | 决策表全表 JSON |
+| `POST /decisions/delete` | `{key}` | `{key, deleted:true}` |
 | `POST /decisions/evaluate` | `{table, variables}` | `{matchedRules, outputs}` |
-| `GET /identity/mode` | — | `{mode, editable}` |
-| `GET /identity/{entity}` | — | `{items:[…]}` |
-| `POST /identity/{entity}` | 实体 JSON | `{id}`；external 模式→业务错 |
-| `DELETE /identity/{entity}/{id}` | — | `{deleted}` |
-| `POST /identity/users/{id}/roles` | `{roleIds:[…]}` | `{userId, roleCount}` |
-| `GET /orgs` | — | `{orgs:[{id,name,parentId,path}]}` |
-| `POST /subflow-bindings` | `{calledKey, orgId?, targetKey, enabled}` | `{id}` |
-| `GET /subflow-bindings/{key}` | — | `{calledKey, bindings:[…]}` |
-| `DELETE /subflow-bindings/id/{id}` | — | `{deleted}` |
+| `POST /identity/mode` | — | `{mode, editable}` |
+| `POST /identity/list` | `{entity}` | `{items:[…]}` |
+| `POST /identity/upsert` | `{entity, data}` | `{id}`；external 模式→业务错 |
+| `POST /identity/delete` | `{entity, id}` | `{deleted}` |
+| `POST /identity/users/roles` | `{userId, roleIds}` | `{userId, roleCount}` |
+| `POST /orgs` | — | `{orgs:[{id,name,parentId,path}]}` |
+| `POST /subflow-bindings/save` | `{calledKey, dimKey?, dimValue?, targetKey, enabled}` | `{id}` |
+| `POST /subflow-bindings/list` | `{calledKey}` | `{calledKey, bindings:[…]}` |
+| `POST /subflow-bindings/delete` | `{id}` | `{deleted}` |
 
 详见 [05](05-conditions-and-decisions.md)（条件/决策）、[04](04-organization-and-identity.md)（身份）、[03](03-subprocess.md)（子流程绑定/组织）。
 
@@ -406,15 +466,15 @@ query `{user?, keyword?, definitionKey?, nodeBpmnId?, state?, page?, pageSize?}`
 
 | 端点 | 请求 | 响应 data |
 |------|------|-----------|
-| `POST /messages/correlate` | `{messageName, instanceId?, correlationKey?, variables}`（camelCase） | `instance_view` |
-| `GET /users` | — | `{users:[{id,name}]}` |
-| `GET /cc` | query `{user, unread}`（⚠ snake） | `{cc:[{id,instanceId,businessKey,definitionKey,nodeBpmnId,reason,read,createdAt}]}` |
-| `POST /cc/{id}/read` | — | `{ok}` |
+| `POST /messages/correlate` | `{messageName, instanceId?, correlationKey?, variables}` | `instance_view` |
+| `POST /users` | `{keyword?, limit?}` | `{users:[{id,name}]}` |
+| `POST /cc` | `{user, unread?}` | `{cc:[{id,instanceId,businessKey,definitionKey,nodeBpmnId,reason,read,createdAt}]}` |
+| `POST /cc/read` | `{ccId}` | `{ok}` |
 | `POST /timers/trigger` | — | `{firedCount, fired:[{instanceId,boundaryBpmnId,cancelActivity,instanceState}]}` |
 
 ## 6.14 逐端点：统计 / 监控
 
-### `GET /stats` — 聚合大盘（无参，子查询失败降级为 0）
+### `POST /stats` — 聚合大盘（无 body，子查询失败降级为 0）
 
 ```jsonc
 { "overview":{ "totalInstances","activeInstances","totalTasks","openTasks","doneTasks",
@@ -426,15 +486,15 @@ query `{user?, keyword?, definitionKey?, nodeBpmnId?, state?, page?, pageSize?}`
   "runtime":{ "tenant","dbId","engine":"cmx-flow" } }
 ```
 
-### `GET /analytics/node-timing` — 节点耗时（query，camelCase）
+### `POST /analytics/node-timing` — 节点耗时
 
-query `{definitionKey?, slaSecs?}`（slaSecs 默认 86400）。`data`：`{slaSecs, definitionKey, totalTasks, slaBreachedTotal, nodes:[{node,name,cnt,avg_ms,max_ms,min_ms,sla_breached}]}`。
+body `{definitionKey?, slaSecs?}`（slaSecs 默认 86400）。`data`：`{slaSecs, definitionKey, totalTasks, slaBreachedTotal, nodes:[{node,name,cnt,avg_ms,max_ms,min_ms,sla_breached}]}`。
 
-### `GET /stats/detail` — 下钻（query，⚠ snake：dim/key/limit）
+### `POST /stats/detail` — 下钻
 
-`dim` 白名单：`instanceState | definition | instances | assignee | openTasks | doneTasks | tasks | timelineDay | definitions | users | cc | comment | delegation | subprocess | multiInstance | org | node | hiInstance | hiTask | performance | timer`。未知 dim → 业务错。`limit` 夹在 [1,1000] 默认 200。`data`：`{dim, key, title, count, rows:[…]}`。
+body `{dim, key?, limit?}`。`dim` 白名单：`instanceState | definition | instances | assignee | openTasks | doneTasks | tasks | timelineDay | definitions | users | cc | comment | delegation | subprocess | multiInstance | org | node | hiInstance | hiTask | performance | timer`。未知 dim → 业务错。`limit` 夹在 [1,1000] 默认 200。`data`：`{dim, key, title, count, rows:[…]}`。
 
-### `GET /clients` — 客户端遥测（监控用）
+### `POST /clients` — 客户端遥测（监控用）
 
 监控与运维详见 [09](09-operations-and-admin.md)；SSE 见 [08](08-external-integration.md)。
 
@@ -443,7 +503,7 @@ query `{definitionKey?, slaSecs?}`（slaSecs 默认 86400）。`data`：`{slaSec
 - Swagger UI：`GET /api/flow/v1/docs`（免认证）。
 - 规范 JSON：`GET /api/flow/v1/openapi.json`（免认证）。
 
-> ⚠ OpenAPI 是**手工维护的子集**（约 27 条，非全部 62 条路由）——`reject/urge/suspend/resume/jump/retry-incident/set-variables/conditions/decisions/identity/stats/subflow-bindings/users/cc/timers` 等端点真实存在且可用，但未收进 Swagger。**以本文档为完整契约**，Swagger 仅作交互试调。
+OpenAPI 由 `route_defs` 路由表**单一真源派生，全量覆盖 118 条端点**（含 v1 专属）——每条带 method / tag / 摘要 / body 字段提示。新增路由漏登文档会被 `api_contract::openapi_covers_all_routes` 单测拦截。
 
 ## 6.16 curl 端到端最小闭环
 
@@ -451,19 +511,21 @@ query `{definitionKey?, slaSecs?}`（slaSecs 默认 86400）。`data`：`{slaSec
 BASE=http://127.0.0.1:8091/api/flow/v1
 
 # 发起
-IID=$(curl -s -X POST $BASE/instances -H 'Content-Type: application/json' \
+IID=$(curl -s -X POST $BASE/instances/start -H 'Content-Type: application/json' \
   -d '{"definitionKey":"credit_approval","variables":{"applicant":"张三","amount":80000}}' \
   | jq -r '.data.id')
 
 # 查我的待办拿 taskId（credit_approval 首个 userTask assignee=经理）
-TID=$(curl -s "$BASE/tasks/my?assignee=经理" | jq -r '.data.tasks[0].taskId')
+TID=$(curl -s -X POST $BASE/tasks/my -H 'Content-Type: application/json' \
+  -d '{"assignee":"经理"}' | jq -r '.data.tasks[0].taskId')
 
 # 办结（同意）
-curl -s -X POST $BASE/tasks/$TID/complete -H 'Content-Type: application/json' \
-  -d "{\"instanceId\":\"$IID\",\"comment\":\"同意\"}" | jq '.data.state'
+curl -s -X POST $BASE/tasks/complete -H 'Content-Type: application/json' \
+  -d "{\"taskId\":\"$TID\",\"instanceId\":\"$IID\",\"comment\":\"同意\"}" | jq '.data.state'
 
 # 看实例详情
-curl -s $BASE/instances/$IID | jq '.data | {state, openTasks: [.openTasks[].name]}'
+curl -s -X POST $BASE/instances/detail -H 'Content-Type: application/json' \
+  -d "{\"id\":\"$IID\"}" | jq '.data | {state, openTasks: [.openTasks[].name]}'
 ```
 
 ---

@@ -16,7 +16,7 @@ async fn post_start(body: serde_json::Value) -> (StatusCode, String) {
         .oneshot(
             Request::builder()
                 .method("POST")
-                .uri("/flow/instances")
+                .uri("/flow/instances/start")
                 .header("content-type", "application/json")
                 .body(Body::from(body.to_string()))
                 .unwrap(),

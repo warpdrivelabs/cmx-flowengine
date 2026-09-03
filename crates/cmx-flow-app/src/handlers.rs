@@ -10,7 +10,6 @@
  */
 
 use axum::Json;
-use axum::extract::{Path, Query};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -557,16 +556,22 @@ pub async fn validate_definition(
 
 
 /// 可选 ?version=N：取指定历史版本的 XML（版本切换用），不传则取当前草稿。
+/// 定义详情请求：key 定位 + 可选历史版本（缺省看草稿/当前生效）。
 #[derive(Deserialize)]
-pub struct DetailQuery {
+#[serde(rename_all = "camelCase")]
+pub struct DefinitionDetailReq {
+    /// 流程定义 key。
+    key: String,
+    /// 看指定历史版本（缺省 = 草稿）。
     #[serde(default)]
     version: Option<i32>,
 }
 
+/// POST /definitions/detail —— 取定义详情（含 BPMN XML 与版本序列）。
 pub async fn get_definition_detail(
-    Path(key): Path<String>,
-    Query(q): Query<DetailQuery>,
+    Json(q): Json<DefinitionDetailReq>,
 ) -> Result<Json<ApiResp<Value>>> {
+    let key = q.key.clone();
     let rt = flow().await?;
     let rec = rt
         .def_svc
@@ -612,13 +617,13 @@ pub async fn get_definition_detail(
     }))))
 }
 
-/// ⑤：取一个定义的变量声明 + 摊平路径列表（设计器下拉的唯一数据源）。`?version=N` 看指定版本。
+/// ⑤：取一个定义的变量声明 + 摊平路径列表（设计器下拉的唯一数据源）。`version` 看指定版本。
 ///
-/// `GET /definitions/{key}/variables?version=N`
+/// `POST /definitions/variables`（body: {key, version?}）
 pub async fn get_definition_variables(
-    Path(key): Path<String>,
-    Query(q): Query<DetailQuery>,
+    Json(q): Json<DefinitionDetailReq>,
 ) -> Result<Json<ApiResp<Value>>> {
+    let key = q.key.clone();
     let rt = flow().await?;
     let rec = rt
         .def_svc
@@ -689,8 +694,12 @@ pub async fn validate_definition_variables(
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PublishReq {
+    /// 待发布定义 key。
+    key: String,
+    /// 本次发布的变更说明（可空）。
     #[serde(default)]
     note: Option<String>,
+    /// 发布人（审计留痕，可空）。
     #[serde(default)]
     published_by: Option<String>,
 }
@@ -747,10 +756,11 @@ fn ensure_publishable_xml(xml: &str) -> Result<()> {
 }
 
 /// 设计器：发布（草稿 → 版本 +1）。**H1：发布即热装载到运行引擎，无需重启。**
+/// `POST /definitions/publish`（body: {key, note?, publishedBy?}）。
 pub async fn publish_definition(
-    Path(key): Path<String>,
     Json(req): Json<PublishReq>,
 ) -> Result<Json<ApiResp<Value>>> {
+    let key = req.key.clone();
     let rt = flow().await?;
     // 006 写操作门槛：发布按角色/命名空间守卫 + operator 审计。
     ensure_write_access(&key, "发布流程定义")?;
@@ -783,10 +793,18 @@ pub async fn publish_definition(
     }))))
 }
 
-/// 设计器：列某定义的全部版本（版本号降序）。
+/// 定义 key 定位请求（版本列表等单定义只读端点共用）。
+#[derive(Deserialize)]
+pub struct DefinitionKeyReq {
+    /// 流程定义 key。
+    key: String,
+}
+
+/// 设计器：列某定义的全部版本（版本号降序）。`POST /definitions/versions/list`。
 pub async fn list_definition_versions(
-    Path(key): Path<String>,
+    Json(req): Json<DefinitionKeyReq>,
 ) -> Result<Json<ApiResp<Value>>> {
+    let key = req.key.clone();
     let rt = flow().await?;
     let rec = rt
         .def_svc
@@ -809,10 +827,22 @@ pub async fn list_definition_versions(
     }))))
 }
 
-/// 设计器：激活指定版本为当前生效版本（对标报表「设为默认版本」）。重启后引擎装载生效。
+/// 定义版本定位请求（activate / delete 共用）。
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DefinitionVersionReq {
+    /// 流程定义 key。
+    key: String,
+    /// 版本号。
+    version: i32,
+}
+
+/// 设计器：激活指定版本为当前生效版本（对标报表「设为默认版本」）。
+/// `POST /definitions/versions/activate`（body: {key, version}）。激活即热装载生效。
 pub async fn activate_definition_version(
-    Path((key, version)): Path<(String, i32)>,
+    Json(req): Json<DefinitionVersionReq>,
 ) -> Result<Json<ApiResp<Value>>> {
+    let (key, version) = (req.key.clone(), req.version);
     // 006：激活历史版本同样影响在跑实例，与发布同门槛。
     ensure_write_access(&key, "激活流程定义版本")?;
     let rt = flow().await?;
@@ -842,9 +872,11 @@ pub async fn activate_definition_version(
 }
 
 /// 设计器：删除某历史版本（不能删当前生效版本）。
+/// `POST /definitions/versions/delete`（body: {key, version}）。
 pub async fn delete_definition_version(
-    Path((key, version)): Path<(String, i32)>,
+    Json(req): Json<DefinitionVersionReq>,
 ) -> Result<Json<ApiResp<Value>>> {
+    let (key, version) = (req.key.clone(), req.version);
     // 006：删除历史版本按角色/命名空间守卫。
     ensure_write_access(&key, "删除流程定义版本")?;
     let rt = flow().await?;
@@ -1016,33 +1048,19 @@ pub async fn start_instance(
     load_view(&rt, &result.instance_id).await
 }
 
-/// 列全部实例。
-pub async fn list_instances(
-) -> Result<Json<ApiResp<Value>>> {
-    let _rt = flow().await?;
-    // X2-3a（S-04）：裸全量 100 条吐业务摘要（applicant/amount）无任何过滤——至少收
-    // system 隔离面：结构化 key 只见本系统实例（走 017 参数化分页路径；用户身份横向
-    // 读取面由 /instances/query 的 effective_query_user 口径治理，本存量端点 v1 不动分页）。
-    let f = crate::biz_link::TodoFilter {
-        system_id: crate::tenant::current_system(),
-        ..Default::default()
-    };
-    let page = crate::biz_link::list_instances_paged(&f)
-        .await
-        .map_err(msg_err)?;
-    let defs = _rt.definitions.read().await;
-    let instances: Vec<Value> = page
-        .rows
-        .iter()
-        .map(|t| raw_todo_json(t, &defs))
-        .collect();
-    Ok(Json(ApiResp::ok(json!({ "instances": instances }))))
+/// 实例 id 定位请求（detail/children/variables/biz/comments/activities/suspend/resume 等
+/// 单实例端点共用）。
+#[derive(Deserialize)]
+pub struct InstanceIdReq {
+    /// 实例 id。
+    id: String,
 }
 
-/// 单实例详情。
+/// POST /instances/detail —— 单实例详情（含轨迹快照）。
 pub async fn get_instance(
-    Path(id): Path<String>,
+    Json(req): Json<InstanceIdReq>,
 ) -> Result<Json<ApiResp<Value>>> {
+    let id = req.id.clone();
     let rt = flow().await?;
     // 004 BOLA：用户身份须为实例参与方（系统 key / off / 运维角色豁免）。
     ensure_instance_participant(&rt, &id).await?;
@@ -1055,10 +1073,11 @@ pub async fn get_instance(
     Ok(Json(ApiResp::ok(instance_view(&snap))))
 }
 
-/// 列某实例的子实例（M5.1 子流程）。
+/// POST /instances/children —— 列某实例的子实例（M5.1 子流程）。
 pub async fn get_children(
-    Path(id): Path<String>,
+    Json(req): Json<InstanceIdReq>,
 ) -> Result<Json<ApiResp<Value>>> {
+    let id = req.id.clone();
     let rt = flow().await?;
     // 004 BOLA：主实例参与方才可见其子实例清单。
     ensure_instance_participant(&rt, &id).await?;
@@ -1077,8 +1096,13 @@ pub async fn get_children(
     Ok(Json(ApiResp::ok(json!({ "children": items }))))
 }
 
+/// 取消实例请求。
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct CancelReq {
+    /// 实例 id。
+    id: String,
+    /// 取消原因（可空）。
     #[serde(default)]
     reason: Option<String>,
 }
@@ -1089,9 +1113,9 @@ pub struct CancelReq {
 /// 覆盖两类合法通道：宿主未挂 auth 中间件（平台内嵌形态，平台 mw_auth 兜底）与纯服务调用
 /// （X-API-Key 无委托令牌，运维/业务后端代理）。initiator 缺失的老数据放行 + warn。
 pub async fn cancel_instance(
-    Path(id): Path<String>,
     Json(req): Json<CancelReq>,
 ) -> Result<Json<ApiResp<Value>>> {
+    let id = req.id.clone();
     // 004：取消以发起人身份判权，坏委托令牌拒绝。
     ensure_delegation_valid()?;
     let rt = flow().await?;
@@ -1120,6 +1144,8 @@ pub async fn cancel_instance(
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WithdrawReq {
+    /// 实例 id。
+    id: String,
     /// 取回发起人（须为流程发起人）。
     user: String,
     #[serde(default)]
@@ -1132,9 +1158,9 @@ pub struct WithdrawReq {
 /// 留痕回退——其来自前端 localStorage，与 JWT sub 可能不同源，不能作为鉴权依据。
 /// auth 中间件已生效却拿不到用户身份（纯服务调用/委托令牌验签失败）→ 拒绝（取回是敏感动作）。
 pub async fn withdraw_instance(
-    Path(id): Path<String>,
     Json(req): Json<WithdrawReq>,
 ) -> Result<Json<ApiResp<Value>>> {
+    let id = req.id.clone();
     ensure_delegation_valid()?;
     let rt = flow().await?;
     let user = match crate::tenant::current_user() {
@@ -1167,17 +1193,21 @@ pub async fn withdraw_instance(
     load_view(&rt, &id).await
 }
 
-/// 是否可撤回查询（④）：`?user=<uid>`。
+/// 是否可撤回查询（④）请求体。
 #[derive(Deserialize)]
-pub struct WithdrawableQuery {
+pub struct WithdrawableReq {
+    /// 实例 id。
+    id: String,
+    /// 发起人 user_id。
     user: String,
 }
 
-/// 查一个实例是否可被某用户撤回（④，只读）——供前端「取回」按钮点亮/置灰 + 原因提示。
+/// POST /instances/withdrawable —— 查一个实例是否可被某用户撤回（④，只读），
+/// 供前端「取回」按钮点亮/置灰 + 原因提示。
 pub async fn get_withdrawable(
-    Path(id): Path<String>,
-    Query(q): Query<WithdrawableQuery>,
+    Json(q): Json<WithdrawableReq>,
 ) -> Result<Json<ApiResp<Value>>> {
+    let id = q.id.clone();
     // S-12：user 走 effective_query_user（原「传谁查谁」可枚举他人实例可撤回状态）。
     let user = effective_query_user(Some(q.user.as_str()))?.unwrap_or_default();
     let rt = flow().await?;
@@ -1191,10 +1221,11 @@ pub async fn get_withdrawable(
 
 // ————————————————————— F1：变量 / 单据关联 —————————————————————
 
-/// 只读取实例变量（表单办理态拉流程上下文用）。
+/// POST /instances/variables —— 只读取实例变量（表单办理态拉流程上下文用）。
 pub async fn get_instance_variables(
-    Path(id): Path<String>,
+    Json(req): Json<InstanceIdReq>,
 ) -> Result<Json<ApiResp<Value>>> {
+    let id = req.id.clone();
     let rt = flow().await?;
     // 004 BOLA：variables 是业务系统塞入的任意业务数据，参与方过滤最敏感。
     ensure_instance_participant(&rt, &id).await?;
@@ -1207,17 +1238,21 @@ pub async fn get_instance_variables(
     Ok(Json(ApiResp::ok(snap.instance.variables.to_json())))
 }
 
+/// 变量变更历史请求。
 #[derive(Deserialize)]
-pub struct VarHistoryQuery {
+pub struct VarHistoryReq {
+    /// 实例 id。
+    id: String,
+    /// 返回上限（缺省 500，硬上限 5000）。
     #[serde(default)]
     limit: Option<usize>,
 }
 
-/// GET /instances/{id}/variables/history —— 变量变更历史（时间正序）。
+/// POST /instances/variables/history —— 变量变更历史（时间正序）。
 pub async fn get_instance_var_history(
-    Path(id): Path<String>,
-    Query(q): Query<VarHistoryQuery>,
+    Json(q): Json<VarHistoryReq>,
 ) -> Result<Json<ApiResp<Value>>> {
+    let id = q.id.clone();
     let rt = flow().await?;
     // 004 BOLA：变量变更历史随实例参与方过滤。
     ensure_instance_participant(&rt, &id).await?;
@@ -1311,15 +1346,18 @@ pub async fn resolve_identity(Json(req): Json<IdentityResolveReq>) -> Result<Jso
 
 #[derive(Deserialize)]
 pub struct DimAncestorsQuery {
+    /// 路由维度 key（缺省 org）。
     #[serde(rename = "dimKey", default)]
     dim_key: Option<String>,
+    /// 维度取值（如组织 id）。
     #[serde(rename = "dimValue", default)]
     dim_value: String,
 }
 
-/// GET /dimensions/ancestors?dimKey&dimValue —— 回连维度层级（RD5）。返回祖先链（由近及远）。
-/// **返回裸 JSON**（`{ancestors:[..]}`，无信封）——契约对齐 HttpDimensionResolver 期望。
-pub async fn get_dimension_ancestors(Query(q): Query<DimAncestorsQuery>) -> Result<Json<Value>> {
+/// POST /dimensions/ancestors（body: {dimKey?, dimValue}）—— 回连维度层级（RD5）。
+/// 返回祖先链（由近及远）。**返回裸 JSON**（`{ancestors:[..]}`，无信封）——契约对齐
+/// HttpDimensionResolver 期望。
+pub async fn get_dimension_ancestors(Json(q): Json<DimAncestorsQuery>) -> Result<Json<Value>> {
     let rt = flow().await?;
     let dim_key = q.dim_key.clone().unwrap_or_else(|| "org".to_string());
     let mut router = PgSubflowRouter::new(current_iam_db_id());
@@ -1334,19 +1372,32 @@ pub async fn get_dimension_ancestors(Query(q): Query<DimAncestorsQuery>) -> Resu
 }
 
 /// 正向：实例 → 绑的业务单据。
+/// POST /instances/biz —— 实例绑定的单据坐标列表。
 pub async fn get_instance_biz(
-    Path(id): Path<String>,
+    Json(req): Json<InstanceIdReq>,
 ) -> Result<Json<ApiResp<Value>>> {
+    let id = req.id.clone();
     let rt = flow().await?;
     ensure_instance_participant(&rt, &id).await?;
     let links = crate::biz_link::biz_of_instance(&id).await.map_err(msg_err)?;
     Ok(Json(ApiResp::ok(json!({ "links": links }))))
 }
 
-/// 反向：业务单据 → 关联的流程实例（业务列表页显示「审批中」用）。
+/// 单据坐标请求（单据 → 实例列表）。
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BizInstancesReq {
+    /// 业务表名（如 cv_mdm_apply）。
+    biz_table: String,
+    /// 业务行 id。
+    biz_id: String,
+}
+
+/// POST /biz/instances —— 反向：业务单据 → 关联的流程实例（业务列表页显示「审批中」用）。
 pub async fn get_biz_instances(
-    Path((biz_table, biz_id)): Path<(String, String)>,
+    Json(req): Json<BizInstancesReq>,
 ) -> Result<Json<ApiResp<Value>>> {
+    let (biz_table, biz_id) = (req.biz_table.clone(), req.biz_id.clone());
     // S-12：按任意 table/id 探测实例——用户身份挂参与方过滤（key/off 维持 M2M 路由语义）。
     let _rt = flow().await?;
     let mut instances = crate::biz_link::instances_of_biz(&biz_table, &biz_id)
@@ -1367,10 +1418,11 @@ pub async fn get_biz_instances(
     Ok(Json(ApiResp::ok(json!({ "instances": instances }))))
 }
 
-/// F3：某实例的审批意见历史（表单审批区展示）。
+/// POST /instances/comments —— F3：某实例的审批意见历史（表单审批区展示）。
 pub async fn get_instance_comments(
-    Path(id): Path<String>,
+    Json(req): Json<InstanceIdReq>,
 ) -> Result<Json<ApiResp<Value>>> {
+    let id = req.id.clone();
     let rt = flow().await?;
     // 004 BOLA：审批意见是参与方可见的审计数据。
     ensure_instance_participant(&rt, &id).await?;
@@ -1382,7 +1434,7 @@ pub async fn get_instance_comments(
 
 // ————————————————————— F4：表单注册表 + 发起态 —————————————————————
 
-/// 列全部表单绑定（设计器选 formKey、待办中心解析用）。
+/// POST /forms/query —— 列全部表单绑定（设计器选 formKey、待办中心解析用，无参）。
 pub async fn list_form_bindings(
 ) -> Result<Json<ApiResp<Value>>> {
     let _rt = flow().await?;
@@ -1390,22 +1442,32 @@ pub async fn list_form_bindings(
     Ok(Json(ApiResp::ok(json!({ "bindings": items }))))
 }
 
-/// 取单条表单绑定（待办打开表单时解析 formKey → 页坐标）。
+/// 表单 key 定位请求。
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FormKeyReq {
+    /// 表单 key。
+    form_key: String,
+}
+
+/// POST /forms/detail —— 取单条表单绑定（待办打开表单时解析 formKey → 页坐标）。
 pub async fn get_form_binding(
-    Path(form_key): Path<String>,
+    Json(req): Json<FormKeyReq>,
 ) -> Result<Json<ApiResp<Value>>> {
     let _rt = flow().await?;
-    let b = crate::biz_link::get_form_binding(&form_key)
+    let b = crate::biz_link::get_form_binding(&req.form_key)
         .await
         .map_err(msg_err)?;
     Ok(Json(ApiResp::ok(b.unwrap_or(Value::Null))))
 }
 
-/// upsert 一条表单绑定（管理面/设计器保存用）。
+/// upsert 表单绑定请求（管理面/设计器保存用）。字段与 cmx_flow_form_binding 行一一对应。
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FormBindingReq {
+    /// 表单 key（userTask formKey 引用）。
     form_key: String,
+    /// 绑定类型：workspace（门户节点）/ html（设计器页）/ native（原生页）。
     #[serde(default = "default_native")]
     kind: String,
     #[serde(default)]
@@ -1438,6 +1500,7 @@ fn default_native() -> String {
     "native".to_string()
 }
 
+/// POST /forms/save —— upsert 一条表单绑定（body: FormBindingReq）。
 pub async fn save_form_binding(
     Json(req): Json<FormBindingReq>,
 ) -> Result<Json<ApiResp<Value>>> {
@@ -1472,10 +1535,11 @@ pub async fn save_form_binding(
     Ok(Json(ApiResp::ok(json!({ "formKey": form_key }))))
 }
 
-/// 删除一条表单绑定（管理页）。幂等：不存在也返回成功（deleted=0）。
+/// 删除表单绑定请求。幂等：不存在也返回成功（deleted=0）。
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DeleteFormBindingReq {
+    /// 表单 key。
     form_key: String,
 }
 
@@ -1512,7 +1576,7 @@ pub async fn delete_form_binding(
     Ok(Json(ApiResp::ok(json!({ "formKey": req.form_key, "deleted": deleted }))))
 }
 
-/// 可发起流程列表（发起态）：引擎已装载定义 + 其 startFormKey。只列可发起的。
+/// POST /startable —— 可发起流程列表（发起态）：引擎已装载定义 + 其 startFormKey（无参）。
 pub async fn list_startable_definitions(
 ) -> Result<Json<ApiResp<Value>>> {
     let rt = flow().await?;
@@ -1532,9 +1596,13 @@ pub async fn list_startable_definitions(
 
 // ————————————————————— 任务 —————————————————————
 
+/// 办结任务请求。
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CompleteReq {
+    /// 任务 id。
+    task_id: String,
+    /// 宿主实例 id。
     instance_id: String,
     /// 通用变量对象（F1 首选）：办结时 merge 进实例变量，驱动后续网关。
     #[serde(default)]
@@ -1558,9 +1626,9 @@ pub struct CompleteReq {
 /// 拿不到身份（纯服务调用/委托令牌验签失败）→ 拒绝——审批动作不允许无身份代办。
 /// 宿主未挂 auth（平台内嵌形态）→ 放行（平台 mw_auth 兜底，现状兼容）。
 pub async fn complete_task(
-    Path(task_id): Path<String>,
     Json(req): Json<CompleteReq>,
 ) -> Result<Json<ApiResp<Value>>> {
+    let task_id = req.task_id.clone();
     // 004：坏委托令牌拒绝办结（办结留痕带办理人身份）；自报 operator 与服务端身份不一致拒绝。
     ensure_delegation_valid()?;
     if let Some(op) = req.operator.as_deref().filter(|s| !s.trim().is_empty()) {
@@ -1694,17 +1762,23 @@ pub async fn complete_task(
     load_view(&rt, &req.instance_id).await
 }
 
+/// 认领任务请求（M4.1）。
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ClaimReq {
+    /// 任务 id。
+    task_id: String,
+    /// 宿主实例 id。
     instance_id: String,
+    /// 认领人 user_id（须与服务端身份一致）。
     user_id: String,
 }
 
-/// 认领一个候选任务（M4.1）。
+/// POST /tasks/claim —— 认领一个候选任务（M4.1）。
 pub async fn claim_task(
-    Path(task_id): Path<String>,
     Json(req): Json<ClaimReq>,
 ) -> Result<Json<ApiResp<Value>>> {
+    let task_id = req.task_id.clone();
     // 004：认领人必须等于服务端身份（防替任意用户认领任意任务）；坏委托令牌拒绝。
     ensure_delegation_valid()?;
     require_actor_matches(&req.user_id, "认领")?;
@@ -1716,20 +1790,28 @@ pub async fn claim_task(
     load_view(&rt, &req.instance_id).await
 }
 
+/// 转办/委派请求（M4.3，transfer 与 delegate 共用）。
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct TransferReq {
+    /// 任务 id。
+    task_id: String,
+    /// 宿主实例 id。
     instance_id: String,
+    /// 转出人（须与服务端身份一致）。
     from_user: String,
+    /// 转入人。
     to_user: String,
+    /// 原因（可空）。
     #[serde(default)]
     reason: Option<String>,
 }
 
-/// 转办（M4.3）。
+/// POST /tasks/transfer —— 转办（M4.3）。
 pub async fn transfer_task(
-    Path(task_id): Path<String>,
     Json(req): Json<TransferReq>,
 ) -> Result<Json<ApiResp<Value>>> {
+    let task_id = req.task_id.clone();
     // 004：转办人必须等于服务端身份（转签台账 from_user 才可信）；坏委托令牌拒绝。
     ensure_delegation_valid()?;
     require_actor_matches(&req.from_user, "转办")?;
@@ -1752,6 +1834,9 @@ pub async fn transfer_task(
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RejectReq {
+    /// 任务 id。
+    task_id: String,
+    /// 宿主实例 id。
     instance_id: String,
     #[serde(default)]
     from_user: Option<String>,
@@ -1766,11 +1851,11 @@ pub struct RejectReq {
     variables: Value,
 }
 
-/// 退回 / 驳回（P6）——把待办打回之前的节点重新办理。
+/// POST /tasks/reject —— 退回 / 驳回（P6）：把待办打回之前的节点重新办理。
 pub async fn reject_task(
-    Path(task_id): Path<String>,
     Json(req): Json<RejectReq>,
 ) -> Result<Json<ApiResp<Value>>> {
+    let task_id = req.task_id.clone();
     // 004/S-11：退回人以服务端身份为准（自报不一致拒绝）；坏委托令牌拒绝。对齐
     // complete 的 T0b 口径：auth 中间件已生效却无用户身份（纯 key 调 JWT-only 部署）也拒绝；
     // from_user 缺省时兜底服务端身份并校验（原「不传即跳过校验」是绕过面）。
@@ -1831,20 +1916,22 @@ pub async fn reject_task(
     load_view(&rt, &req.instance_id).await
 }
 
-/// 退回可选目标查询（③）：`?instanceId=<iid>`。
+/// 退回可选目标查询请求（③）。
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct RejectTargetsQuery {
+pub struct RejectTargetsReq {
+    /// 任务 id。
+    task_id: String,
+    /// 宿主实例 id。
     instance_id: String,
 }
 
-/// 列举一个任务的全部合法退回目标（③，只读）——供前端「退回到…」选择器。
-///
-/// `GET /tasks/{taskId}/reject-targets?instanceId=<iid>`
+/// POST /tasks/reject-targets —— 列举一个任务的全部合法退回目标（③，只读），
+/// 供前端「退回到…」选择器。
 pub async fn get_reject_targets(
-    Path(task_id): Path<String>,
-    Query(q): Query<RejectTargetsQuery>,
+    Json(q): Json<RejectTargetsReq>,
 ) -> Result<Json<ApiResp<Value>>> {
+    let task_id = q.task_id.clone();
     let rt = flow().await?;
     let info = rt
         .engine
@@ -1876,6 +1963,8 @@ pub async fn get_reject_targets(
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RetryIncidentReq {
+    /// 实例 id。
+    id: String,
     /// 重试前 merge 的修正变量（可空）。
     #[serde(default)]
     variables: Value,
@@ -1885,6 +1974,8 @@ pub struct RetryIncidentReq {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SetVarsReq {
+    /// 实例 id。
+    id: String,
     /// 要 merge 进实例的变量对象。
     variables: Value,
 }
@@ -1931,10 +2022,11 @@ async fn record_var_history(rt: &FlowRuntime, changes: &[cmx_flow_store_pg::VarC
     }
 }
 
+/// POST /instances/set-variables —— 运维干预：改实例变量（H4，修数据后可再 retry-incident）。
 pub async fn set_instance_variables(
-    Path(instance_id): Path<String>,
     Json(req): Json<SetVarsReq>,
 ) -> Result<Json<ApiResp<Value>>> {
+    let instance_id = req.id.clone();
     // 004/X2-7：改变量是干预动作且留痕 changed_by——补 system 归属（结构化 key 只能改本系统实例）。
     ensure_delegation_valid()?;
     ensure_instance_system(&instance_id, "修改变量").await?;
@@ -1965,10 +2057,11 @@ pub async fn set_instance_variables(
     load_view(&rt, &instance_id).await
 }
 
-/// 挂起实例（A7）。
+/// POST /instances/suspend —— 挂起实例（A7）。
 pub async fn suspend_instance(
-    Path(instance_id): Path<String>,
+    Json(req): Json<InstanceIdReq>,
 ) -> Result<Json<ApiResp<Value>>> {
+    let instance_id = req.id.clone();
     ensure_ops_access("挂起实例")?;
     ensure_instance_system(&instance_id, "挂起实例").await?;
     let rt = flow().await?;
@@ -1976,10 +2069,11 @@ pub async fn suspend_instance(
     load_view(&rt, &instance_id).await
 }
 
-/// 恢复实例（A7）。
+/// POST /instances/resume —— 恢复实例（A7）。
 pub async fn resume_instance(
-    Path(instance_id): Path<String>,
+    Json(req): Json<InstanceIdReq>,
 ) -> Result<Json<ApiResp<Value>>> {
+    let instance_id = req.id.clone();
     ensure_ops_access("恢复实例")?;
     ensure_instance_system(&instance_id, "恢复实例").await?;
     let rt = flow().await?;
@@ -1991,17 +2085,19 @@ pub async fn resume_instance(
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct JumpReq {
+    /// 实例 id。
+    id: String,
     /// 目标用户任务节点 bpmn id。
     target_bpmn_id: String,
     #[serde(default)]
     reason: Option<String>,
 }
 
-/// 自由跳转（A7）——把实例令牌强制移到指定用户任务节点。
+/// POST /instances/jump —— 自由跳转（A7）：把实例令牌强制移到指定用户任务节点。
 pub async fn jump_instance(
-    Path(instance_id): Path<String>,
     Json(req): Json<JumpReq>,
 ) -> Result<Json<ApiResp<Value>>> {
+    let instance_id = req.id.clone();
     // 004/X2-7：跳转是管理员级干预（直接改令牌位置）——升级为 flow-admin 闸 + system 归属。
     ensure_ops_access("跳转实例")?;
     ensure_instance_system(&instance_id, "跳转实例").await?;
@@ -2017,6 +2113,9 @@ pub async fn jump_instance(
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UrgeReq {
+    /// 任务 id。
+    task_id: String,
+    /// 宿主实例 id。
     instance_id: String,
     #[serde(default)]
     from_user: Option<String>,
@@ -2024,11 +2123,11 @@ pub struct UrgeReq {
     message: Option<String>,
 }
 
-/// 催办（A7）——对待办任务当前办理人发催办知会。
+/// POST /tasks/urge —— 催办（A7）：对待办任务当前办理人发催办知会。
 pub async fn urge_task(
-    Path(task_id): Path<String>,
     Json(req): Json<UrgeReq>,
 ) -> Result<Json<ApiResp<Value>>> {
+    let task_id = req.task_id.clone();
     // X2-7：催办以 from_user 名义发提醒——delegation 拒坏令牌 + 操作者身份校验。
     ensure_delegation_valid()?;
     if let Some(fu) = req.from_user.as_deref().filter(|s| !s.trim().is_empty()) {
@@ -2092,11 +2191,11 @@ pub async fn correlate_message(
     load_view(&rt, &result.instance_id).await
 }
 
-/// 重试 incident（H2）——把实例内所有异常挂起(Incident)令牌重新激活重跑。
+/// POST /instances/retry-incident —— 重试 incident（H2）：把实例内所有异常挂起(Incident)令牌重新激活重跑。
 pub async fn retry_incident(
-    Path(instance_id): Path<String>,
     Json(req): Json<RetryIncidentReq>,
 ) -> Result<Json<ApiResp<Value>>> {
+    let instance_id = req.id.clone();
     // X2-7（S-10/O-17）：重试 = 重新推进实例 + merge 请求变量——干预闸 + system 归属。
     ensure_ops_access("重试 incident")?;
     ensure_instance_system(&instance_id, "重试 incident").await?;
@@ -2111,8 +2210,12 @@ pub async fn retry_incident(
 
 // ————————————————————— 实例迁移（A9）—————————————————————
 
+/// 实例迁移（A9）请求体（migrate 与 migrate/validate 共用）。
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct MigrateReq {
+    /// 待迁移实例 id。
+    instance_id: String,
     /// 目标流程定义 key。
     target_definition_key: String,
     /// 活动节点映射：源节点 bpmn_id → 目标节点 bpmn_id。
@@ -2120,10 +2223,10 @@ pub struct MigrateReq {
     activity_mappings: std::collections::BTreeMap<String, String>,
 }
 
-fn migrate_plan(req: MigrateReq) -> cmx_flow_engine::MigrationPlan {
+fn migrate_plan(req: &MigrateReq) -> cmx_flow_engine::MigrationPlan {
     cmx_flow_engine::MigrationPlan {
-        target_definition_key: req.target_definition_key,
-        activity_mappings: req.activity_mappings,
+        target_definition_key: req.target_definition_key.clone(),
+        activity_mappings: req.activity_mappings.clone(),
     }
 }
 
@@ -2142,13 +2245,13 @@ fn migration_validation_json(v: &cmx_flow_engine::MigrationValidation) -> Value 
     json!({ "ok": v.ok, "violations": vios })
 }
 
-/// 校验迁移计划（A9 干运行）：`POST /instances/{id}/migrate/validate`。返回违规明细，不改数据。
+/// POST /instances/migrate/validate —— 校验迁移计划（A9 干运行）。返回违规明细，不改数据。
 pub async fn validate_migration(
-    Path(instance_id): Path<String>,
     Json(req): Json<MigrateReq>,
 ) -> Result<Json<ApiResp<Value>>> {
+    let instance_id = req.instance_id.clone();
     let rt = flow().await?;
-    let plan = migrate_plan(req);
+    let plan = migrate_plan(&req);
     let v = rt
         .engine
         .validate_migration(&instance_id, &plan)
@@ -2157,13 +2260,13 @@ pub async fn validate_migration(
     Ok(Json(ApiResp::ok(migration_validation_json(&v))))
 }
 
-/// 执行实例迁移（A9）：`POST /instances/{id}/migrate`。校验通过则重写令牌位置 + 改定义指向。
+/// POST /instances/migrate —— 执行实例迁移（A9）。校验通过则重写令牌位置 + 改定义指向。
 pub async fn migrate_instance(
-    Path(instance_id): Path<String>,
     Json(req): Json<MigrateReq>,
 ) -> Result<Json<ApiResp<Value>>> {
+    let instance_id = req.instance_id.clone();
     let rt = flow().await?;
-    let plan = migrate_plan(req);
+    let plan = migrate_plan(&req);
     rt.engine
         .migrate_instance(&instance_id, &plan)
         .await
@@ -2172,10 +2275,11 @@ pub async fn migrate_instance(
 }
 
 
+/// POST /tasks/delegate —— 委派（M4.3）。
 pub async fn delegate_task(
-    Path(task_id): Path<String>,
     Json(req): Json<TransferReq>,
 ) -> Result<Json<ApiResp<Value>>> {
+    let task_id = req.task_id.clone();
     // 004：委派人必须等于服务端身份；坏委托令牌拒绝。
     ensure_delegation_valid()?;
     require_actor_matches(&req.from_user, "委派")?;
@@ -2194,13 +2298,22 @@ pub async fn delegate_task(
     load_view(&rt, &req.instance_id).await
 }
 
+/// 加签请求（M4.3）。
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct AddSignReq {
+    /// 任务 id。
+    task_id: String,
+    /// 宿主实例 id。
     instance_id: String,
+    /// 加签发起人（须与服务端身份一致）。
     from_user: String,
+    /// 被加签人。
     to_user: String,
+    /// 前/后加签（缺省前加签）。
     #[serde(default = "default_true")]
     before: bool,
+    /// 原因（可空）。
     #[serde(default)]
     reason: Option<String>,
 }
@@ -2208,11 +2321,11 @@ fn default_true() -> bool {
     true
 }
 
-/// 加签（M4.3）。
+/// POST /tasks/addsign —— 加签（M4.3）。
 pub async fn add_sign_task(
-    Path(task_id): Path<String>,
     Json(req): Json<AddSignReq>,
 ) -> Result<Json<ApiResp<Value>>> {
+    let task_id = req.task_id.clone();
     // 004：加签人必须等于服务端身份；坏委托令牌拒绝。
     ensure_delegation_valid()?;
     require_actor_matches(&req.from_user, "加签")?;
@@ -2234,10 +2347,11 @@ pub async fn add_sign_task(
 
 // ————————————————————— F2：我的待办（跨实例） —————————————————————
 
+/// 我的待办查询请求（POST body；原 Query 参数收编）。
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MyTasksQuery {
-    /// 办理人 user_id（F3 应来自登录态；F2 允许 query 传值便于 curl 验证）。
+    /// 办理人 user_id（F3 应来自登录态；F2 允许显式传值便于 curl 验证）。
     assignee: String,
     /// todo（待我办，直派）| claimable（待我认领）| all（两者）。
     #[serde(default)]
@@ -2272,10 +2386,12 @@ impl MyTasksQuery {
 
 /// 我的待办：跨所有实例聚合当前用户的待办，每条带 formKey + 业务引用。
 ///
+/// POST /tasks/my —— 我的待办：跨所有实例聚合当前用户的待办，每条带 formKey + 业务引用。
+///
 /// formKey/formMode 靠 (definition_key, node_bpmn_id) 反查内存定义得来（不冗余进任务表）；
 /// bizTable/bizId 从实例变量投影（F1 塞入）。数据源走已有复合索引。
 pub async fn get_my_tasks(
-    Query(q): Query<MyTasksQuery>,
+    Json(q): Json<MyTasksQuery>,
 ) -> Result<Json<ApiResp<Value>>> {
     let rt = flow().await?;
     // 004：服务端身份优先——assignee 仅在无身份（off/纯 key）时生效，防「传谁查谁」。
@@ -2384,7 +2500,7 @@ fn form_of_task(
     }
 }
 
-/// 分页列表通用查询参数（我发起的/抄送/已办共用）。
+/// 分页列表通用请求体（我发起的/抄送我的/我已办共用；原 Query 参数收编为 POST body）。
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ListQuery {
@@ -2473,7 +2589,7 @@ fn page_resp(
 
 /// 我发起的（分页过滤）。
 pub async fn get_initiated(
-    Query(q): Query<ListQuery>,
+    Json(q): Json<ListQuery>,
 ) -> Result<Json<ApiResp<Value>>> {
     let rt = flow().await?;
     // 004：服务端身份优先。
@@ -2490,7 +2606,7 @@ pub async fn get_initiated(
 
 /// 抄送我的（分页过滤）。
 pub async fn get_cc_todos(
-    Query(q): Query<ListQuery>,
+    Json(q): Json<ListQuery>,
 ) -> Result<Json<ApiResp<Value>>> {
     let rt = flow().await?;
     let f = q.to_filter();
@@ -2504,7 +2620,7 @@ pub async fn get_cc_todos(
 
 /// 我已办（历史任务，分页过滤）。
 pub async fn get_done_todos(
-    Query(q): Query<ListQuery>,
+    Json(q): Json<ListQuery>,
 ) -> Result<Json<ApiResp<Value>>> {
     let rt = flow().await?;
     let f = q.to_filter();
@@ -2567,7 +2683,9 @@ pub async fn trigger_timers(
 
 // ————————————————————— 外部 worker：异步 Job 执行器（P1）—————————————————————
 
+/// 作业抢占请求。
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct AcquireAsyncReq {
     /// worker 唯一标识（锁持有者；崩溃后锁到期可被他人重抢）。
     worker_id: String,
@@ -2674,19 +2792,23 @@ pub async fn acquire_external_worker_jobs(
     )))
 }
 
+/// 作业完成回调请求。
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct CompleteAsyncReq {
+    /// 异步作业 id。
+    job_id: String,
     /// worker 执行 delegate 后写回的变量（合并进实例变量）。缺省不写回。
     #[serde(default)]
     variables: Value,
 }
 
-/// 外部 worker 完成一个异步作业（P1）：`POST /async-jobs/{id}/complete`。
+/// 外部 worker 完成一个异步作业（P1）：`POST /async-jobs/complete`（body: {jobId, variables?}）。
 /// 引擎删作业、合并变量、把令牌从 WaitingAsync 转 Active 沿出边推进。
 pub async fn complete_async_job(
-    Path(job_id): Path<String>,
     Json(req): Json<CompleteAsyncReq>,
 ) -> Result<Json<ApiResp<Value>>> {
+    let job_id = req.job_id.clone();
     // X2-7：worker 回调可 merge 任意变量——坏委托令牌拒绝（key 通道两阶段维持）。
     ensure_delegation_valid()?;
     let rt = flow().await?;
@@ -2710,20 +2832,24 @@ pub async fn complete_async_job(
     }
 }
 
+/// 作业失败回调请求。
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct FailAsyncReq {
+    /// 异步作业 id。
+    job_id: String,
     /// 失败原因（记入 incident；供运维台展示）。
     #[serde(default)]
     error: Option<String>,
 }
 
-/// 外部 worker 标记一个异步作业失败（P1）：`POST /async-jobs/{id}/fail`。
+/// 外部 worker 标记一个异步作业失败（P1）：`POST /async-jobs/fail`（body: {jobId, error?}）。
 /// 重试次数 -1 并释放锁（可被重抢）；耗尽则令牌转 Incident（可经 retry-incident 重发）。
 /// 返回 `retryable`：true = 仍可重试，false = 已耗尽死信。
 pub async fn fail_async_job(
-    Path(job_id): Path<String>,
     Json(req): Json<FailAsyncReq>,
 ) -> Result<Json<ApiResp<Value>>> {
+    let job_id = req.job_id.clone();
     ensure_delegation_valid()?;
     let rt = flow().await?;
     let error = req.error.as_deref().unwrap_or("外部 worker 未提供失败原因");
@@ -2737,7 +2863,7 @@ pub async fn fail_async_job(
 
 // ————————————————————— 死信队列（P2）—————————————————————
 
-/// 列出死信作业（P2 运维台）：`GET /dead-letter-jobs`。
+/// 列出死信作业（P2 运维台）：`POST /dead-letter-jobs/list`（无参，上限 200 条）。
 pub async fn list_dead_letter_jobs() -> Result<Json<ApiResp<Value>>> {
     let rt = flow().await?;
     let jobs = rt
@@ -2766,9 +2892,18 @@ pub async fn list_dead_letter_jobs() -> Result<Json<ApiResp<Value>>> {
     )))
 }
 
-/// 重投一条死信作业（P2）：`POST /dead-letter-jobs/{id}/retry`。
+/// 作业 id 定位请求（死信重投/丢弃、异步作业回调已并入各自 Req，此结构供纯 id 端点共用）。
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct JobIdReq {
+    /// 异步作业 id。
+    job_id: String,
+}
+
+/// 重投一条死信作业（P2）：`POST /dead-letter-jobs/retry`（body: {jobId}）。
 /// 重建 AsyncJob + 令牌回 WaitingAsync + 删死信行；worker 下一轮重抢执行。
-pub async fn retry_dead_letter_job(Path(job_id): Path<String>) -> Result<Json<ApiResp<Value>>> {
+pub async fn retry_dead_letter_job(Json(req): Json<JobIdReq>) -> Result<Json<ApiResp<Value>>> {
+    let job_id = req.job_id.clone();
     // X2-7：死信重投重建作业推进实例——运维处置闸。
     ensure_ops_access("死信重投")?;
     let rt = flow().await?;
@@ -2780,8 +2915,9 @@ pub async fn retry_dead_letter_job(Path(job_id): Path<String>) -> Result<Json<Ap
     Ok(Json(ApiResp::ok(json!({ "retried": retried }))))
 }
 
-/// 丢弃一条死信作业（P2）：`DELETE /dead-letter-jobs/{id}`。令牌保持 Incident。
-pub async fn discard_dead_letter_job(Path(job_id): Path<String>) -> Result<Json<ApiResp<Value>>> {
+/// 丢弃一条死信作业（P2）：`POST /dead-letter-jobs/discard`（body: {jobId}）。令牌保持 Incident。
+pub async fn discard_dead_letter_job(Json(req): Json<JobIdReq>) -> Result<Json<ApiResp<Value>>> {
+    let job_id = req.job_id.clone();
     ensure_ops_access("死信丢弃")?;
     let rt = flow().await?;
     rt.engine
@@ -2793,11 +2929,12 @@ pub async fn discard_dead_letter_job(Path(job_id): Path<String>) -> Result<Json<
 
 // ————————————————————— 活动历史（A6）—————————————————————
 
-/// 某实例的活动历史（A6 运维台/SLA）：`GET /instances/{id}/activities`。
+/// 某实例的活动历史（A6 运维台/SLA）：`POST /instances/activities`（body: {id}）。
 /// 每条 = 令牌在一个节点的停留时段（enter/exit/duration + 类型/办理人），按进入时刻升序。
 pub async fn get_instance_activities(
-    Path(instance_id): Path<String>,
+    Json(req): Json<InstanceIdReq>,
 ) -> Result<Json<ApiResp<Value>>> {
+    let instance_id = req.id.clone();
     let rt = flow().await?;
     let acts = rt
         .engine
@@ -2826,7 +2963,7 @@ pub async fn get_instance_activities(
     )))
 }
 
-/// 用户查询参数（004 收敛：keyword 搜索 + 行数上限，防全量通讯录枚举）。
+/// 用户查询请求（004 收敛：keyword 搜索 + 行数上限，防全量通讯录枚举）。
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UsersQuery {
@@ -2841,7 +2978,7 @@ pub struct UsersQuery {
 /// 列出 IAM 库用户（id → 昵称/用户名），供前端把候选人 id 显示成友好名字。
 /// 004 收敛：不再无条件全量吐 200 条——keyword 过滤 + 默认 LIMIT 50。
 pub async fn list_users(
-    Query(q): Query<UsersQuery>,
+    Json(q): Json<UsersQuery>,
 ) -> Result<Json<ApiResp<Value>>> {
     let limit = q.limit.unwrap_or(50).clamp(1, 200);
     // 参数化 + LIKE 通配符转义（017 纪律）。
@@ -2898,16 +3035,19 @@ pub async fn list_users(
     Ok(Json(ApiResp::ok(json!({ "users": users }))))
 }
 
+/// 抄送列表请求。
 #[derive(Deserialize)]
 pub struct CcQuery {
+    /// 接收人 user_id（服务端身份优先）。
     user: String,
+    /// 只看未读（缺省全部）。
     #[serde(default)]
     unread: bool,
 }
 
-/// 「抄送我的」列表（M4.2）。
+/// POST /cc —— 「抄送我的」列表（M4.2）。
 pub async fn list_cc(
-    Query(q): Query<CcQuery>,
+    Json(q): Json<CcQuery>,
 ) -> Result<Json<ApiResp<Value>>> {
     let rt = flow().await?;
     // 004：服务端身份优先。
@@ -2936,10 +3076,19 @@ pub async fn list_cc(
     Ok(Json(ApiResp::ok(json!({ "cc": cc }))))
 }
 
-/// 标记一条抄送已读（M4.2）。
+/// 抄送 id 定位请求。
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CcIdReq {
+    /// 抄送行 id。
+    cc_id: String,
+}
+
+/// POST /cc/read —— 标记一条抄送已读（M4.2）。
 pub async fn mark_cc_read(
-    Path(cc_id): Path<String>,
+    Json(req): Json<CcIdReq>,
 ) -> Result<Json<ApiResp<Value>>> {
+    let cc_id = req.cc_id.clone();
     // S-12：防代标记他人已读（干扰他人未读计数）——有用户身份时校验抄送归属。
     if let Some(user) = crate::tenant::current_user() {
         match crate::biz_link::cc_owner(&cc_id).await {
@@ -2959,7 +3108,7 @@ pub async fn mark_cc_read(
 
 // ————————————————————— 子流程路由（绑定管理 + 维度） —————————————————————
 
-/// 组织树（设计器组织维度选择器）。扁平表 + path，前端建树。保留（org 维度的快捷端点）。
+/// POST /orgs —— 组织树（设计器组织维度选择器）。扁平表 + path，前端建树（无参）。
 pub async fn list_orgs(
 ) -> Result<Json<ApiResp<Value>>> {
     let rt = flow().await?;
@@ -2981,6 +3130,7 @@ pub async fn list_orgs(
 /// 列可选路由维度（RD2）：内建「组织机构(org)」+ 运行时已注册的自分级维度字典。
 /// 前端维度选择器数据源；org 置顶（推荐默认，向后兼容）。
 pub async fn list_dimensions() -> Result<Json<ApiResp<Value>>> {
+    // POST /dimensions（无参）。
     let rt = flow().await?;
     let mut dims = vec![json!({
         "dimKey": "org", "name": "组织机构", "selfHierarchy": true, "builtin": true,
@@ -2994,10 +3144,20 @@ pub async fn list_dimensions() -> Result<Json<ApiResp<Value>>> {
     Ok(Json(ApiResp::ok(json!({ "dimensions": dims }))))
 }
 
-/// 列某维度字典的条目（RD2，维度条目选择器）。org → 组织树；其余 → 按注册的 DimSpec 直读。
+/// 维度 key 定位请求。
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DimEntriesReq {
+    /// 路由维度 key（org / 注册的自定义维度）。
+    dim_key: String,
+}
+
+/// POST /dimensions/entries —— 列某维度字典的条目（RD2，维度条目选择器）。
+/// org → 组织树；其余 → 按注册的 DimSpec 直读。
 pub async fn list_dimension_entries(
-    Path(dim_key): Path<String>,
+    Json(req): Json<DimEntriesReq>,
 ) -> Result<Json<ApiResp<Value>>> {
+    let dim_key = req.dim_key.clone();
     let rt = flow().await?;
     let entries = if dim_key == "org" {
         rt.binding_store.list_orgs().await.map_err(msg_err)?
@@ -3019,10 +3179,19 @@ pub async fn list_dimension_entries(
     Ok(Json(ApiResp::ok(json!({ "dimKey": dim_key, "entries": items }))))
 }
 
-/// 列某逻辑子流程 key 的全部维度绑定（含默认兜底），带维度取值展示名。
+/// 子流程绑定列表请求。
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SubflowBindingsReq {
+    /// 逻辑子流程 key（= callActivity cmx:calledKey）。
+    called_key: String,
+}
+
+/// POST /subflow-bindings/list —— 列某逻辑子流程 key 的全部维度绑定（含默认兜底），带维度取值展示名。
 pub async fn list_subflow_bindings(
-    Path(called_key): Path<String>,
+    Json(req): Json<SubflowBindingsReq>,
 ) -> Result<Json<ApiResp<Value>>> {
+    let called_key = req.called_key.clone();
     let rt = flow().await?;
     let list = rt
         .binding_store
@@ -3075,7 +3244,8 @@ pub struct UpsertBindingReq {
     remark: Option<String>,
 }
 
-/// upsert 一条维度绑定（同 called_key+dim_key+dim_value 视为一条）。id 派生自三元组（幂等）。
+/// POST /subflow-bindings/save —— upsert 一条维度绑定（同 called_key+dim_key+dim_value 视为一条）。
+/// id 派生自三元组（幂等）。
 pub async fn upsert_subflow_binding(
     Json(req): Json<UpsertBindingReq>,
 ) -> Result<Json<ApiResp<Value>>> {
@@ -3119,10 +3289,18 @@ fn binding_id(called_key: &str, dim_key: &str, dim_value: Option<&str>) -> Strin
     format!("sb_{h:016x}")
 }
 
-/// 删除一条绑定（按 id）。
+/// 绑定删除请求。
+#[derive(Deserialize)]
+pub struct BindingIdReq {
+    /// 绑定 id（sb_ 前缀派生散列）。
+    id: String,
+}
+
+/// POST /subflow-bindings/delete —— 删除一条绑定（按 id）。
 pub async fn delete_subflow_binding(
-    Path(id): Path<String>,
+    Json(req): Json<BindingIdReq>,
 ) -> Result<Json<ApiResp<Value>>> {
+    let id = req.id.clone();
     // X2-4（S-06）：绑定 id 是派生散列无法反解资源键——删除挂干预闸（用户须 flow-admin；
     // upsert 侧已有 called_key/target_key 双资源闸，删除不能再制造跨系统路由）。
     ensure_ops_access("删除子流程绑定")?;

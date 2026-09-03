@@ -14,7 +14,7 @@
  *
  * 用法：
  *   cargo run -p cmx-flow-server   # 读 cwd 的 flow-server.toml（或 CONFIG_FILE 指定）
- *   curl http://127.0.0.1:8091/api/flow/definitions
+ *   curl -X POST http://127.0.0.1:8091/api/flow/definitions/list
  */
 
 use cmx_flow_app::openapi::flow_openapi;

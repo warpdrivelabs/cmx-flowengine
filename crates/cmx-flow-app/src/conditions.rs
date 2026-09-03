@@ -64,7 +64,7 @@ pub async fn validate(Json(req): Json<ValidateReq>) -> Result<Json<ApiResp<Value
     }
 }
 
-/// 内置函数目录：返回 `[{name,category,arity,desc}]`。
+/// 内置函数目录（POST /conditions/functions）：返回 `[{name,category,arity,desc}]`。
 ///
 /// 前端「函数列」下拉直接消费本表——契约驱动，勿在前端另维护清单。`arity=null` 表示可变参数。
 pub async fn functions() -> Result<Json<ApiResp<Value>>> {

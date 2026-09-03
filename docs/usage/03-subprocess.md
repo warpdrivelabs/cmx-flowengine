@@ -81,7 +81,7 @@
 ### 3.1.4 查子实例
 
 ```bash
-curl http://127.0.0.1:8091/api/flow/v1/instances/<mainInstanceId>/children
+curl -X POST http://127.0.0.1:8091/api/flow/v1/instances/children -H 'Content-Type: application/json' -d '{"id":"<mainInstanceId>"}'
 # → {code:0, data:{children:[ <每个子实例的 instance_view> ]}}
 ```
 
@@ -194,26 +194,26 @@ curl -X POST http://127.0.0.1:8091/api/flow/v1/subflow-bindings \
 
 | 操作 | 端点 |
 |------|------|
-| 新增/更新绑定 | `POST /subflow-bindings` — body `{calledKey, orgId?, targetKey, enabled}` → `{id}` |
-| 列某逻辑 key 的绑定 | `GET /subflow-bindings/{calledKey}` → `{calledKey, bindings:[{id,calledKey,orgId,orgName,targetKey,enabled,remark,isDefault}]}` |
-| 删绑定 | `DELETE /subflow-bindings/id/{id}` → `{deleted:id}` |
-| 列组织树（配绑定用） | `GET /orgs` → `{orgs:[{id,name,parentId,path}]}` |
+| 新增/更新绑定 | `POST /subflow-bindings/save` — body `{calledKey, orgId?, targetKey, enabled}` → `{id}` |
+| 列某逻辑 key 的绑定 | `POST /subflow-bindings/list`（body `{calledKey}`）→ `{calledKey, bindings:[{id,calledKey,orgId,orgName,targetKey,enabled,remark,isDefault}]}` |
+| 删绑定 | `POST /subflow-bindings/delete`（body `{id}`）→ `{deleted:id}` |
+| 列组织树（配绑定用） | `POST /orgs`（无 body）→ `{orgs:[{id,name,parentId,path}]}` |
 
 ### 3.3.4 发起时选组织
 
 ```bash
 # 总部发起 → 路由到 fin_review_hq（三级复核）
-curl -X POST http://127.0.0.1:8091/api/flow/v1/instances \
+curl -X POST http://127.0.0.1:8091/api/flow/v1/instances/start \
   -H 'Content-Type: application/json' \
   -d '{"definitionKey":"subflow_main","orgId":"df_root","variables":{"applicant":"张三","amount":8000}}'
 
 # 上海发起 → 路由到 fin_review_branch（单签）
-curl -X POST http://127.0.0.1:8091/api/flow/v1/instances \
+curl -X POST http://127.0.0.1:8091/api/flow/v1/instances/start \
   -H 'Content-Type: application/json' \
   -d '{"definitionKey":"subflow_main","orgId":"df_sh","variables":{"applicant":"李四","amount":8000}}'
 
 # 北京发起（未精确绑定）→ 沿 path 继承总部 → fin_review_hq
-curl -X POST http://127.0.0.1:8091/api/flow/v1/instances \
+curl -X POST http://127.0.0.1:8091/api/flow/v1/instances/start \
   -H 'Content-Type: application/json' \
   -d '{"definitionKey":"subflow_main","orgId":"df_bj","variables":{"applicant":"王五","amount":8000}}'
 ```

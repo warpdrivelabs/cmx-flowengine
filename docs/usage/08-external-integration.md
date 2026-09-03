@@ -63,7 +63,7 @@ claim 宽容解析：`sub`→用户、租户 claim→租户（缺省 `default`�
 
 ```bash
 # 业务系统提交单据时发起流程，并绑定业务单据
-curl -X POST http://flow:8091/api/flow/v1/instances \
+curl -X POST http://flow:8091/api/flow/v1/instances/start \
   -H 'Authorization: Bearer <serviceJWT>' \
   -H 'Content-Type: application/json' \
   -d '{
@@ -81,11 +81,11 @@ curl -X POST http://flow:8091/api/flow/v1/instances \
 
 ```bash
 # 从实例查关联单据
-curl http://flow:8091/api/flow/v1/instances/<iid>/biz
+curl -X POST http://flow:8091/api/flow/v1/instances/biz -H 'Content-Type: application/json' -d '{"id":"<iid>"}'
 # → {links:[{bizTable,bizId,bizKey,role}]}
 
 # 从业务单据查它触发的流程实例
-curl http://flow:8091/api/flow/v1/biz/t_loan/L-001/instances
+curl -X POST http://flow:8091/api/flow/v1/biz/instances -H 'Content-Type: application/json' -d '{"bizTable":"t_loan","bizId":"L-001"}'
 # → {instances:[{instanceId,definitionKey,state,businessKey,role}]}
 ```
 
@@ -358,7 +358,7 @@ es.addEventListener('instance.completed', e => toast('流程完成', JSON.parse(
 
 - delegate 返回 `Err` → 令牌停 `INCIDENT`、原因+重试次数记进变量 `__incident`（形状 `{"<节点>": {"reason":"…","retries":N}}`）。
 - 其它分支照常跑，整个运行不中止，实例不丢。
-- `POST /instances/{id}/retry-incident`（可带修正变量）重跑：仍失败则重试次数累加，修好则令牌越过继续。
+- `POST /instances/retry-incident`（body `{id, variables?}`，可带修正变量）重跑：仍失败则重试次数累加，修好则令牌越过继续。
 
 ## 8.10 适配器模式选择
 

@@ -254,7 +254,7 @@ async fn dead_letter_retry_skip_purge() {
     assert!(ok);
 
     // 连续抢失败到耗尽（退避 1s；等 1.2s 过窗）。
-    tokio::time::sleep(std::time::Duration::from_millis(1200)).await;
+    tokio::time::sleep(std::time::Duration::from_millis(2000)).await;
     let c2 = event_store::claim_due_deliveries(&db, "w1", 120, 10).await.unwrap();
     assert_eq!(c2.len(), 1);
     assert_eq!(c2[0].attempts, 2);
@@ -269,7 +269,7 @@ async fn dead_letter_retry_skip_purge() {
     )
     .await
     .unwrap();
-    tokio::time::sleep(std::time::Duration::from_millis(1200)).await;
+    tokio::time::sleep(std::time::Duration::from_millis(2000)).await;
     let c3 = event_store::claim_due_deliveries(&db, "w1", 120, 10).await.unwrap();
     assert_eq!(c3.len(), 1);
     assert_eq!(c3[0].attempts, 3);

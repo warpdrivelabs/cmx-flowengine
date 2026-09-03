@@ -19,8 +19,8 @@
 //!
 //! 纯 HTTP 客户端（reqwest），零引擎/DB 依赖——可被任意 Rust 服务/worker 引入。契约对齐平台端点：
 //!   - `POST {base}/api/flow/v1/external-worker/jobs/acquire`  按 topic 抢占（SKIP LOCKED，集群安全）
-//!   - `POST {base}/api/flow/v1/async-jobs/{id}/complete`      回调完成（写回变量，推进令牌）
-//!   - `POST {base}/api/flow/v1/async-jobs/{id}/fail`          回调失败（重试-1；耗尽转 Incident）
+//!   - `POST {base}/api/flow/v1/async-jobs/complete`           回调完成（body 带 jobId；写回变量，推进令牌）
+//!   - `POST {base}/api/flow/v1/async-jobs/fail`               回调失败（body 带 jobId；重试-1；耗尽转 Incident）
 
 use std::time::Duration;
 
@@ -124,8 +124,8 @@ impl WorkerClient {
     pub async fn acquire(&self, topic: &str) -> Result<Vec<Job>, WorkerError> {
         let url = format!("{}/external-worker/jobs/acquire", self.base);
         let body = serde_json::json!({
-            "worker_id": self.worker_id, "topic": topic,
-            "lock_secs": self.lock_secs, "limit": self.limit,
+            "workerId": self.worker_id, "topic": topic,
+            "lockSecs": self.lock_secs, "limit": self.limit,
         });
         let resp = self
             .auth(self.http.post(&url))
@@ -151,9 +151,10 @@ impl WorkerClient {
         job_id: &str,
         variables: serde_json::Value,
     ) -> Result<(), WorkerError> {
-        let url = format!("{}/async-jobs/{}/complete", self.base, job_id);
+        // R3（016）：路径段收编 body——jobId 进请求体。
+        let url = format!("{}/async-jobs/complete", self.base);
         self.auth(self.http.post(&url))
-            .json(&serde_json::json!({ "variables": variables }))
+            .json(&serde_json::json!({ "jobId": job_id, "variables": variables }))
             .send()
             .await
             .map_err(|e| WorkerError::Http(e.to_string()))?;
@@ -162,10 +163,11 @@ impl WorkerClient {
 
     /// 回调失败：重试次数 -1 并释放锁；耗尽则令牌转 Incident。返回 `retryable`（是否仍可重试）。
     pub async fn fail(&self, job_id: &str, error: &str) -> Result<bool, WorkerError> {
-        let url = format!("{}/async-jobs/{}/fail", self.base, job_id);
+        // R3（016）：路径段收编 body——jobId 进请求体。
+        let url = format!("{}/async-jobs/fail", self.base);
         let resp = self
             .auth(self.http.post(&url))
-            .json(&serde_json::json!({ "error": error }))
+            .json(&serde_json::json!({ "jobId": job_id, "error": error }))
             .send()
             .await
             .map_err(|e| WorkerError::Http(e.to_string()))?;

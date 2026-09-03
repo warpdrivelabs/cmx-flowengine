@@ -86,7 +86,7 @@ ${amount > 50000 && urgent == true}  // 组合
 
 ## 5.3 内置函数（18 个）
 
-`GET /api/flow/v1/conditions/functions` 可在线拉取目录。`arity` 为 null 表示可变参数。
+`POST /api/flow/v1/conditions/functions`（无 body）可在线拉取目录。`arity` 为 null 表示可变参数。
 
 | 函数 | 类别 | 参数数 | 行为 |
 |------|------|--------|------|

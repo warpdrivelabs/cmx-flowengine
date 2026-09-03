@@ -199,7 +199,7 @@ DEMO_IAM_PG_URL=postgres://postgres:postgres@127.0.0.1:5432/cmx \
 |---------|------|---------|--------|
 | `portal.flow.design-workbench` | 流程设计工作台 | explorer 定义列表 / content bpmn-js 画布 / property 节点属性 | `/definitions*` |
 | `portal.flow.todo-center` | 待办中心 | explorer 分类（待办/待认领/我发起/抄送我/我已办）/ content 卡片 / property 轨迹 | `/tasks/my`、`/todos/*` |
-| `portal.flow.task-form` | 任务表单宿主 | content 单据审阅 + 审批意见 / property 轨迹 | `/tasks/{id}/complete` |
+| `portal.flow.task-form` | 任务表单宿主 | content 单据审阅 + 审批意见 / property 轨迹 | `/tasks/complete` |
 | `portal.flow.identity-workbench` | 身份管理工作台 | explorer 组织/角色/岗位/用户 / content 编辑 / property 说明 | `/identity/*`（仅 local 模式可写） |
 | `portal.flow.ops-console` | 流程运维台 | explorer 实例（异常高亮）/ content 干预工具条 / property 异常明细 | `/instances/*` |
 

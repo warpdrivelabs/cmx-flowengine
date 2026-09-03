@@ -12,7 +12,6 @@ use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use axum::Json;
-use axum::extract::Query;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -149,8 +148,10 @@ fn default_channel() -> String {
     "webhook".into()
 }
 
+/// 数字 id 定位请求（订阅者 detail/delete/test、分组 delete 共用）。
 #[derive(Debug, Deserialize)]
 pub struct IdReq {
+    /// 行 id。
     id: i64,
 }
 
@@ -387,13 +388,10 @@ pub async fn query_subscribers(
 
 /// GET /event-subscribers/detail?id=：详情（secret 掩码）。
 pub async fn get_subscriber_detail(
-    Query(params): Query<HashMap<String, String>>,
+    Json(req): Json<IdReq>,
 ) -> Result<Json<ApiResp<Value>>> {
     let _ = crate::engine::flow().await?;
-    let id: i64 = params
-        .get("id")
-        .and_then(|s| s.parse().ok())
-        .ok_or_else(|| msg_err("缺参数 id".into()))?;
+    let id = req.id;
     let sub = event_store::get_subscriber(&db(), &crate::tenant::current_tenant(), id)
         .await
         .map_err(msg_err)?

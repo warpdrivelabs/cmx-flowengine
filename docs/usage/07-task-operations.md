@@ -6,13 +6,13 @@
 
 | 动作 | 端点 | 语义 | 令牌是否推进 | 台账 kind |
 |------|------|------|-------------|-----------|
-| 办结（提交） | `POST /tasks/{id}/complete` | 同意/完成，流程往下走 | ✅ 沿出边推进 | — |
-| 退回（驳回） | `POST /tasks/{id}/reject` | 打回前一步重办 | ↩ 回退到目标节点 | `REJECT` |
-| 认领（取回） | `POST /tasks/{id}/claim` | 候选池里据为己有 | ❌ | — |
-| 转办 | `POST /tasks/{id}/transfer` | 彻底换人（原人退出） | ❌ | `TRANSFER` |
-| 委派 | `POST /tasks/{id}/delegate` | 代办不换主 | ❌ | `DELEGATE` |
-| 加签 | `POST /tasks/{id}/addsign` | 插入临时办理人 | ❌ | `ADDSIGN_BEFORE/AFTER` |
-| 催办 | `POST /tasks/{id}/urge` | 提醒办理人（抄送） | ❌ | `URGE` |
+| 办结（提交） | `POST /tasks/complete`（taskId 进 body） | 同意/完成，流程往下走 | ✅ 沿出边推进 | — |
+| 退回（驳回） | `POST /tasks/reject`（taskId 进 body） | 打回前一步重办 | ↩ 回退到目标节点 | `REJECT` |
+| 认领（取回） | `POST /tasks/claim`（taskId 进 body） | 候选池里据为己有 | ❌ | — |
+| 转办 | `POST /tasks/transfer`（taskId 进 body） | 彻底换人（原人退出） | ❌ | `TRANSFER` |
+| 委派 | `POST /tasks/delegate`（taskId 进 body） | 代办不换主 | ❌ | `DELEGATE` |
+| 加签 | `POST /tasks/addsign`（taskId 进 body） | 插入临时办理人 | ❌ | `ADDSIGN_BEFORE/AFTER` |
+| 催办 | `POST /tasks/urge`（taskId 进 body） | 提醒办理人（抄送） | ❌ | `URGE` |
 
 > 「取回」在本引擎语义里对应两种：① 多人候选场景的**认领**（claim，从候选池取为己有）；② 管理员**跳转**（jump，把令牌拉回某节点，见 [09](09-operations-and-admin.md)）。日常办理人语境下的「取回待办」即 claim。
 
@@ -96,10 +96,10 @@ curl -X POST http://127.0.0.1:8091/api/flow/v1/tasks/<finTaskId>/reject \
 ```bash
 curl -X POST http://127.0.0.1:8091/api/flow/v1/tasks/<taskId>/claim \
   -H 'Content-Type: application/json' \
-  -d '{"instance_id":"<iid>", "user_id":"u_staff"}'
+  -d '{"taskId":"<tid>", "instanceId":"<iid>", "userId":"u_staff"}'
 ```
 
-> ⚠ **snake_case**：`instance_id` / `user_id`。
+> R3 收敛后统一 camelCase，`taskId` 也进 body。
 
 语义：校验 `user_id` 在候选池 → 写 `task.assignee = user_id` → 清空该任务候选记录。**不推进令牌**（只是认领，还得办结）。同一人重复认领幂等；他人已认领 → `ClaimFailed`。
 
@@ -125,15 +125,15 @@ curl "http://127.0.0.1:8091/api/flow/v1/tasks/my?assignee=u_staff&kind=claimable
 # 转办：张三 → 李四（彻底换人）
 curl -X POST http://127.0.0.1:8091/api/flow/v1/tasks/<taskId>/transfer \
   -H 'Content-Type: application/json' \
-  -d '{"instance_id":"<iid>", "from_user":"张三", "to_user":"李四", "reason":"我出差"}'
+  -d '{"taskId":"<tid>", "instanceId":"<iid>", "fromUser":"张三", "toUser":"李四", "reason":"我出差"}'
 
 # 委派：张三 → 李四（李四代办，主仍张三）
 curl -X POST http://127.0.0.1:8091/api/flow/v1/tasks/<taskId>/delegate \
   -H 'Content-Type: application/json' \
-  -d '{"instance_id":"<iid>", "from_user":"张三", "to_user":"李四", "reason":"帮我看下"}'
+  -d '{"taskId":"<tid>", "instanceId":"<iid>", "fromUser":"张三", "toUser":"李四", "reason":"帮我看下"}'
 ```
 
-> ⚠ 两者请求体都是 **snake_case**：`instance_id` / `from_user` / `to_user` / `reason`。
+> R3 收敛后两者请求体统一 camelCase（`taskId` / `instanceId` / `fromUser` / `toUser` / `reason`）。
 
 语义（对齐 M4.3 测试）：都不推进令牌，都清候选、记台账、发 `task.reassigned` SSE 事件。转办后 assignee+owner 都是李四；委派后 assignee=李四、owner=张三、delegation_state=DELEGATED。代理人办结即完成（M4.3 简化，不回主确认）。
 
@@ -145,10 +145,10 @@ curl -X POST http://127.0.0.1:8091/api/flow/v1/tasks/<taskId>/delegate \
 # 向前加签：先让王五审，再回张三
 curl -X POST http://127.0.0.1:8091/api/flow/v1/tasks/<taskId>/addsign \
   -H 'Content-Type: application/json' \
-  -d '{"instance_id":"<iid>", "from_user":"张三", "to_user":"王五", "before":true, "reason":"请先过目"}'
+  -d '{"taskId":"<tid>", "instanceId":"<iid>", "fromUser":"张三", "toUser":"王五", "before":true, "reason":"请先过目"}'
 ```
 
-> ⚠ **snake_case**：`instance_id` / `from_user` / `to_user` / `before` / `reason`。`before` 缺省 true。
+> R3 收敛后统一 camelCase。`before` 缺省 true（向前加签）。
 
 语义（对齐 M4.3 测试）：
 
@@ -212,8 +212,8 @@ curl -X POST http://127.0.0.1:8091/api/flow/v1/cc/<ccId>/read
 
 | 清单 | 端点 | 含义 |
 |------|------|------|
-| 我的待办 | `GET /tasks/my?assignee=X&kind=todo` | 直派给我 + 我已认领的 |
-| 待认领 | `GET /tasks/my?assignee=X&kind=claimable` | 我在候选池、可认领的 |
+| 我的待办 | `POST /tasks/my`（body `{assignee, kind:"todo"}`） | 直派给我 + 我已认领的 |
+| 待认领 | `POST /tasks/my`（body `{assignee, kind:"claimable"}`） | 我在候选池、可认领的 |
 | 我发起的 | `GET /todos/initiated?user=X` | 我发起的实例 |
 | 抄送我的 | `GET /todos/cc?user=X` | 抄送给我的 |
 | 我已办 | `GET /todos/done?user=X` | 我办结过的 |
@@ -223,12 +223,12 @@ curl -X POST http://127.0.0.1:8091/api/flow/v1/cc/<ccId>/read
 ## 7.10 审批意见与轨迹
 
 - 办结时带 `comment` → 落 `cmx_flow_task_comment`。
-- 查实例全部意见：`GET /instances/{id}/comments` → `{comments:[{taskId,nodeBpmnId,userId,decision,comment,createdAt}]}`。
+- 查实例全部意见：`POST /instances/comments`（body `{id}`）→ `{comments:[{taskId,nodeBpmnId,userId,decision,comment,createdAt}]}`。
 - 流转轨迹（转签/退回/催办）：实例详情 `delegations` 字段，或运维台 property 区（见 [09](09-operations-and-admin.md)）。
 
 ## 7.11 前端集成：任务表单宿主
 
-内置 `portal.flow.task-form` 页由待办中心「办理」动态打开：content 区渲染业务单据 + 审批意见区（同意/驳回按钮），property 区显示流程轨迹。办结走 `/tasks/{id}/complete`，成功广播 `cmx-flow-task-done` 让待办中心刷新。
+内置 `portal.flow.task-form` 页由待办中心「办理」动态打开：content 区渲染业务单据 + 审批意见区（同意/驳回按钮），property 区显示流程轨迹。办结走 `/tasks/complete`（taskId 进 body），成功广播 `cmx-flow-task-done` 让待办中心刷新。
 
 可嵌 Web Component `<flow-task-form>` 也提供同能力，第三方系统 `<script>` 引入即用（见 [`../../web/README.md`](../../web/README.md)）。表单绑定（formKey → 页面/字段）由 `/forms` 端点管理，见 [06 §6.11](06-rest-api-reference.md) 与 [08](08-external-integration.md)。
 

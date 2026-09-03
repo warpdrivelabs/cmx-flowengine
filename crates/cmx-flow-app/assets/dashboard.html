@@ -507,8 +507,8 @@ async function drill(dim, key){
   $('dBody').innerHTML='<div class="d-loading">拉取明细</div>'
   openDrawer()
   try{
-    const qs=new URLSearchParams({dim:d}); if(realKey)qs.set('key',realKey)
-    const r=await fetch('/api/flow/v1/stats/detail?'+qs,{headers:{Accept:'application/json'}})
+    const qsBody=JSON.stringify({dim:d,key:realKey||undefined})
+    const r=await fetch('/api/flow/v1/stats/detail',{method:'POST',headers:{Accept:'application/json','Content-Type':'application/json'},body:qsBody})
     const j=await r.json(); const data=(j&&('data'in j))?j.data:j
     const rows=data.rows||[]
     $('dTitle').textContent=data.title||'明细'
@@ -548,7 +548,7 @@ function bindRows(dim,meta,rows){
       if(box.style.display==='block'){box.style.display='none';return}
       box.style.display='block'; box.innerHTML='<div class="d-loading" style="padding:14px">加载轨迹</div>'
       try{
-        const r=await fetch('/api/flow/v1/instances/'+encodeURIComponent(id),{headers:{Accept:'application/json'}})
+        const r=await fetch('/api/flow/v1/instances/detail',{method:'POST',headers:{Accept:'application/json','Content-Type':'application/json'},body:JSON.stringify({id})})
         const j=await r.json(); const d=(j&&('data'in j))?j.data:j
         box.innerHTML=deepHtml(d)
       }catch(err){ box.innerHTML='<div style="color:var(--danger);padding:8px">轨迹加载失败</div>' }
@@ -588,7 +588,7 @@ $('timeline').style.cursor='pointer'
 
 async function refresh(){
   try{
-    const r=await fetch('/api/flow/v1/stats',{headers:{Accept:'application/json'}})
+    const r=await fetch('/api/flow/v1/stats',{method:'POST',headers:{Accept:'application/json','Content-Type':'application/json'},body:'{}'})
     const j=await r.json()
     const d=(j&&('data'in j))?j.data:j
     if(!d||!d.overview) throw new Error('bad')

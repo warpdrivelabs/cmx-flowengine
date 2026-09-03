@@ -66,11 +66,11 @@ curl -X POST http://127.0.0.1:8091/api/flow/v1/tasks/<taskId>/complete \
 | 会签（多人并行审）/ 或签（逐个审） | 02 | `multiInstanceLoopCharacteristics` + `completionCondition` |
 | 财务复核抽成子流程、总部/分公司走不同版本 | 03 | `callActivity cmx:calledKey` + 子流程组织绑定 |
 | 审批人写成「财务组」「部门经理岗」「发起人上级」 | 04 | `candidateGroups` / `cmx:candidates="position(...), orgLeader"` |
-| 提交 / 退回 / 转办 / 加签 | 07 | `POST /tasks/{id}/complete|reject|transfer|addsign` |
+| 提交 / 退回 / 转办 / 加签 | 07 | `POST /tasks/complete|reject|transfer|addsign`（taskId 进 body） |
 | serviceTask 调用外部系统算风险 | 08 | `serviceTask delegateExpression` + HttpDelegate |
 | 外部系统回调唤醒等待中的流程 | 08 | `intermediateCatchEvent` + `POST /messages/correlate` |
 | 实时订阅流程事件 | 08 | SSE `GET /api/flow/v1/events` / Webhook |
-| serviceTask 失败了怎么办 | 09 | Incident 机制 + `POST /instances/{id}/retry-incident` |
+| serviceTask 失败了怎么办 | 09 | Incident 机制 + `POST /instances/retry-incident`（id 进 body） |
 
 ## 名词表
 
