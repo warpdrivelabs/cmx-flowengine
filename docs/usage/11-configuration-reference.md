@@ -50,13 +50,16 @@
 
 ### 11.3.3 出站 Webhook（生命周期事件 → 外部订阅方）
 
-> **无环境变量配置**（2026-09-02 终态）：订阅以库中 `cmx_flow_webhook_subscription` 表为
-> 唯一真源，管理页面 / REST 维护（见 [09 §9.14](09-operations-and-admin.md)）。历史上的
+> **无环境变量配置**（2026-09-02 重构终态）：订阅以库中 `cmx_flow_event_subscriber`（订阅者 +
+> 规则 JSONB）与 `cmx_flow_event_delivery`（投递行）两表为唯一真源，管理页面 / REST 维护
+> （见 [09 §9.14](09-operations-and-admin.md)）。历史上的
 > `FLOW_WEBHOOK_MODE` / `FLOW_WEBHOOK_MAX_RETRIES`（legacy 链路）与
 > `FLOW_WEBHOOK_TARGETS` / `FLOW_WEBHOOK_SIGNING_KEY`（首启种子导入）均已删除，配置残留
 > 无害（不再被读取）。新环境接入见 [08 §8.6](08-external-integration.md) 的订阅创建样例；
 > 每订阅 `channel_config.secret` 须与接收端共享密钥一致（如 mdm 的
 > `[mdm.flow].webhook_secret`），重试上限在订阅行 `retry_max`（默认 10 含首发）。
+> 目标**双模式**（2026-09-03）：`service_key`（目录路由，经 `[service_rpc.services]`，内部
+> 微服务）或 `target_url`（完整 URL 直连，不经服务目录，外部系统自助接入）二选一。
 
 ### 11.3.4 多租户（按需启用）
 
@@ -137,7 +140,7 @@ claim 宽容解析：`sub`→用户；租户 claim 缺省 `default`；角色接�
 
 | 约定 | 两端 |
 |------|------|
-| webhook 签名密钥一致 | 本侧 `FLOW_WEBHOOK_SIGNING_KEY` ↔ mdm 侧 `[mdm.flow].webhook_secret` |
+| webhook 签名密钥一致 | 订阅行 `channel_config.secret` ↔ mdm 侧 `[mdm.flow].webhook_secret`（逐订阅独立；全局 env 密钥已删除） |
 | 服务间调用鉴权 | 出站自动注入 `X-API-Key`（`[service_auth].outgoing_api_key`）+ `X-Delegated-User-Token`（有用户上下文时透传原始 JWT）+ `X-Request-Id` |
 | 门户反代 | 门户 `[service_rpc.services].flow` 登记本服务地址（url 或 discovery） |
 
@@ -145,4 +148,5 @@ claim 宽容解析：`sub`→用户；租户 claim 缺省 `default`；角色接�
 
 - **2026-09-01**：适配器 http 形态切 cmx-service-rpc 基座——`FLOW_{IDENTITY,SUBFLOW,DELEGATE,DIMENSION}_URL` 改名 `_TARGET`（值从完整地址改为服务目录键，地址登记迁 `[service_rpc.services]`）；delegate 外呼路径固定 `/delegate/run`。
 - **2026-09-01**：webhook 回调去 cmx-mdm-sdk 化（对外契约不以共享 crate 为载体）——`FLOW_WEBHOOK_TARGETS` 条目从纯服务键（`mdm`）升级为 `键:路径`（`mdm:/api/mdm/flow/callback`）；成功判定从信封 `code==0` 改 **HTTP 2xx**；契约真源 = [08 §8.6](08-external-integration.md)。
+- **2026-09-03**：webhook 通道目标双模式——`service_key` / `target_url` 二选一（直连不经 service_rpc）；订阅/投递端点更名 `event-subscribers` / `event-deliveries`（旧 `webhook-subscriptions` / `webhook-deliveries` 随 20260902 重构拆除）。
 - 鉴权 env（`FLOW_AUTH_MODE`/`FLOW_JWT_*`）废弃 → `[auth]` 段 + `AUTH__*` 覆盖（收编 `cmx-engine-kit` 时统一）。

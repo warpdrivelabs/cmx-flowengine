@@ -8,7 +8,7 @@
                       ┌────────────── cmx-flow-server ──────────────┐
 外部系统 ──REST────────► /api/flow/v1/*  (发起/办理/查询)              │
 外部系统 ──消息────────► POST /messages/correlate (唤醒等待中的流程)    │
-        ◄──Webhook──── FLOW_WEBHOOK_TARGETS (生命周期事件推送, 服务键:路径)   │
+        ◄──Webhook──── 事件订阅表 (订阅者+规则; service_key 目录 / target_url 直连)│
         ◄──SSE──────── GET /api/flow/v1/events (实时事件流)           │
                       │                                              │
         ◄──外呼──────── serviceTask → HttpDelegate (调外部算逻辑)      │
@@ -199,10 +199,11 @@ curl -X POST http://flow:8091/api/flow/v1/messages/correlate \
 **无环境变量**（2026-09-02 终态）：历史上的 `FLOW_WEBHOOK_MODE` / `FLOW_WEBHOOK_MAX_RETRIES`
 （legacy 链路）与 `FLOW_WEBHOOK_TARGETS` / `FLOW_WEBHOOK_SIGNING_KEY`（首启种子导入）均已
 删除，配置残留无害。订阅以库中订阅表为唯一真源，**管理页面 / REST 维护**；新环境接入 =
-显式创建订阅（`definitionKeys` / `eventTypes` 留空 = 订阅全部定义、全部事件）：
+显式创建订阅者（管理页「事件订阅管理」或 REST；`rules` 一条**三维全空**规则 = 订阅全部定义、
+全部事件——网关形态；规则语义见本文件 §8.4 / `event-subscribers/rules/preview` 可保存前预演）：
 
 ```bash
-curl -X POST http://<flow-host>:8091/api/flow/v1/webhook-subscriptions/save \
+curl -X POST http://<flow-host>:8091/api/flow/v1/event-subscribers/save \
   -H "Content-Type: application/json" \
   -H "Authorization: Bearer <token>" \
   -d '{
@@ -213,8 +214,7 @@ curl -X POST http://<flow-host>:8091/api/flow/v1/webhook-subscriptions/save \
       "callback_path": "/api/mdm/flow/callback",
       "secret": "<与接收端一致的共享密钥，如 mdm 的 [mdm.flow].webhook_secret>"
     },
-    "definitionKeys": [],
-    "eventTypes": []
+    "rules": [ { "name": "全部生命周期事件", "enabled": true, "eventTypes": [], "groupIds": [], "keyPatterns": [] } ]
   }'
 ```
 
@@ -444,7 +444,7 @@ api_keys = "svckey:default"     # key:租户，逗号分隔；★须 = 平台 [s
 # tenancy = "single"            # single | multi
 ```
 
-flow 专属仍用环境变量：`FLOW_IDENTITY_MODE`/`FLOW_SUBFLOW_MODE`/`FLOW_DELEGATE_MODE`（+对应 URL）、`FLOW_WEBHOOK_*`、多租户 `FLOW_TENANT_*`。
+flow 专属仍用环境变量：`FLOW_IDENTITY_MODE`/`FLOW_SUBFLOW_MODE`/`FLOW_DELEGATE_MODE`（+对应 URL）、多租户 `FLOW_TENANT_*`。（出站 webhook 自 2026-09-02 起无任何 env——订阅入库 + 管理页维护，见 §8.5/§8.6。）
 
 ### ⚠ 安全须知
 

@@ -227,28 +227,41 @@ timers/trigger  ──► 推进到期定时器（中断型移令牌/非中断�
 
 上一篇 ← [08 外部系统集成](08-external-integration.md) ｜ 下一篇 → [10 流程变量声明](10-variable-declaration.md)
 
-## 9.14 出站 Webhook 订阅管理（001 方案，outbox 模式）
+## 9.14 事件订阅与投递管理（20260902 重构终态：订阅者 + 订阅规则 + outbox 租约投递）
 
-生命周期事件的出站投递支持**订阅入库 + 管理页面**：每订阅独立目标/独立密钥、按
-definitionKey × 事件类型路由、投递持久化（重启不丢）、死信可查可重发可处置。页面入口：
-流程工作台 → 「Webhook 订阅」（M2 起）；以下为 REST/curl 运维形态（全部 POST + JSON body，
-无 Path Variable；写端点在 auth 中间件未生效时 fail-close 拒绝）。
+生命周期事件的出站投递支持**订阅入库 + 管理页面**（门户菜单「事件订阅管理 / 投递记录」，
+源码 `flow/event-subscription-manager.js` / `event-delivery-monitor.js`）：每订阅者独立目标/
+独立密钥、**订阅规则匹配**（规则内 事件类型 × 流程分组 × definitionKey glob 三维 AND、跨规则
+OR、数组序首个命中；三维全空 = 网关形态匹配全部）、投递持久化（重启不丢）、死信可查可重发
+可处置。以下为 REST/curl 运维形态（全部 POST + JSON body，无 Path Variable；写端点在 auth
+中间件未生效时 fail-close 拒绝）。
 
 ### 端点速查（前缀 `/api/flow/v1`）
 
 | 端点 | 说明 |
 |------|------|
-| `POST /webhook-subscriptions/query` | 订阅分页（keyword/channel/active 过滤；secret 掩码） |
-| `GET  /webhook-subscriptions/detail?id=` | 订阅详情（secret 掩码） |
-| `POST /webhook-subscriptions/save` | 新建/更新（secret 留空或回传掩码 = 沿用旧值） |
-| `POST /webhook-subscriptions/delete` | 删除（**仅停用态可物理删**） |
-| `POST /webhook-subscriptions/set-active` | 启停（停用即不再生成投递行） |
-| `POST /webhook-subscriptions/test` | 测试投递（真实投递 + 审计行；同订阅 1 分钟 3 次限流） |
-| `GET  /webhook-subscriptions/channels` | 可用通道及 channel_config schema |
-| `POST /webhook-deliveries/query` | 投递流水分页（subscriptionId/state/channel/definitionKey） |
-| `POST /webhook-deliveries/retry` | 死信重发（DEAD / 租约过期 IN_FLIGHT → PENDING，attempts 归零） |
-| `POST /webhook-deliveries/skip` | 死信处置（DEAD → SKIPPED 人工留痕） |
-| `POST /webhook-deliveries/purge` | 清理 DONE/SKIPPED（beforeDays 默认 7） |
+| `POST /event-subscribers/query` | 订阅者分页（keyword/channel/active 过滤；secret 掩码） |
+| `GET  /event-subscribers/detail?id=` | 订阅者详情（secret 掩码） |
+| `POST /event-subscribers/save` | 新建/更新（rules 整体校验；secret 留空或回传掩码 = 沿用旧值） |
+| `POST /event-subscribers/delete` | 删除（**仅停用态且无待投/投递中/死信行**可物理删） |
+| `POST /event-subscribers/set-active` | 启停（停用即不再生成新投递行；存量行仍投） |
+| `POST /event-subscribers/test` | 测试投递（真实投递 + 审计行，10s 超时；**不校验规则**） |
+| `GET  /event-subscribers/channels` | 可用通道及 channel_config schema |
+| `POST /event-subscribers/rules/preview` | 规则集 → 命中定义清单（按定义表实数据权威演算） |
+| `POST /event-subscribers/rebuild` | 缺行补发（扫终态实例事件按规则重放，支持 since/until 窗口） |
+| `POST /event-deliveries/query` | 投递流水分页（subscriberId/state/channel/definitionKey/matchedRule） |
+| `POST /event-deliveries/stats` | 投递统计 KPI（时间窗 + emit 侧计数） |
+| `POST /event-deliveries/retry` | 死信重发（DEAD / 租约过期 IN_FLIGHT → PENDING，attempts 归零） |
+| `POST /event-deliveries/skip` | 死信处置（DEAD → SKIPPED 人工留痕） |
+| `POST /event-deliveries/purge` | 清理终态行（DONE/SKIPPED；beforeDays 默认 7，可指定 state） |
+
+### webhook 通道目标双模式（channel_config，二选一）
+
+- `service_key`：服务目录键（`[service_rpc.services]` 登记，内部微服务可走注册发现）+
+  `callback_path`（以 / 开头）拼回调路径——经 service_rpc 基座（鉴权/超时/重试/熔断）；
+- `target_url`：完整推送 URL（http/https 含路径）**直连**——不经 service_rpc / 服务目录
+  （外部系统订阅页自助接入，生产免改 toml）；`callback_path` 不生效；
+- `secret`：HMAC-SHA256 共享密钥，每订阅独立（API 掩码回显，编辑留空 = 沿用旧值）。
 
 ### 示例 curl
 
@@ -257,24 +270,26 @@ BASE=http://127.0.0.1:8091/api/flow/v1
 H='Content-Type: application/json'
 AUTH='Authorization: Bearer <jwt>'   # 或 -H 'X-API-Key: <key>'
 
-# 建订阅（service_key 须在 [service_rpc.services] 目录登记；secret 每订阅独立）
-curl -s -X POST "$BASE/webhook-subscriptions/save" -H "$H" -H "$AUTH" -d '{
+# 建订阅者（service_key 须在 [service_rpc.services] 目录登记；三维全空规则 = 订阅全部事件）
+curl -s -X POST "$BASE/event-subscribers/save" -H "$H" -H "$AUTH" -d '{
   "name": "mdm 流程回调",
   "channel": "webhook",
   "channelConfig": { "service_key": "mdm", "callback_path": "/api/mdm/flow/callback", "secret": "<32位随机hex>" },
-  "definitionKeys": ["mdm_cr_approval"],
-  "eventTypes": ["instance.completed", "task.created"],
+  "rules": [ { "name": "全部生命周期事件", "enabled": true, "eventTypes": [], "groupIds": [], "keyPatterns": [] } ],
   "active": true, "retryMax": 10
 }'
 
-# 测试投递（不走过滤规则，直达终态审计行；失败在 lastError/lastHttpStatus 留痕）
-curl -s -X POST "$BASE/webhook-subscriptions/test" -H "$H" -H "$AUTH" -d '{"id": 123}'
+# 规则命中预演（按定义表实数据演算；保存前核对规则配得对不对）
+curl -s -X POST "$BASE/event-subscribers/rules/preview" -H "$H" -H "$AUTH" -d '{ "rules": [ { "name": "办结", "enabled": true, "eventTypes": ["instance.completed"], "groupIds": [], "keyPatterns": ["mdm_*"] } ] }'
+
+# 测试投递（不校验规则，直达终态审计行；失败在 lastError/lastHttpStatus 留痕）
+curl -s -X POST "$BASE/event-subscribers/test" -H "$H" -H "$AUTH" -d '{"id": 123}'
 
 # 死信速查 → 重发 / 处置
-curl -s -X POST "$BASE/webhook-deliveries/query" -H "$H" -H "$AUTH" \
+curl -s -X POST "$BASE/event-deliveries/query" -H "$H" -H "$AUTH" \
   -d '{"state": "DEAD", "page": 1, "pageSize": 20}'
-curl -s -X POST "$BASE/webhook-deliveries/retry" -H "$H" -H "$AUTH" -d '{"ids": [456]}'
-curl -s -X POST "$BASE/webhook-deliveries/skip"  -H "$H" -H "$AUTH" -d '{"ids": [456]}'
+curl -s -X POST "$BASE/event-deliveries/retry" -H "$H" -H "$AUTH" -d '{"ids": [456]}'
+curl -s -X POST "$BASE/event-deliveries/skip"  -H "$H" -H "$AUTH" -d '{"ids": [456]}'
 ```
 
 ### 投递口径（运维须知）
