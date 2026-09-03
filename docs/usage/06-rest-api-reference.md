@@ -245,7 +245,9 @@ METHOD | PATH（相对前缀，前缀 = `/api/flow/v1` 或 `/api/flow`）| 说�
 | POST | `/design/presence/heartbeat` | `{defKey, user}` | 协同心跳 |
 | POST | `/design/presence/select` | `{defKey, user, nodeIds?}` | 选中上报 |
 | POST | `/design/presence/leave` | `{defKey, user}` | 协同离开 |
-| POST | `/design/op` | `{defKey, user, op}` | 协同操作广播 |
+| POST | `/design/op` | `{defKey, user, op}` | 协同操作广播（服务端盖 per-(tenant,defKey) 单调 seq） |
+
+> **协同多副本**（R4.4，2026-09-03）：配置 `[redis]` 后协同三态全部外置——op seq 走 Redis INCR（跨副本全局单调）、presence 会话存 Redis HASH（roster 为全集群视图）、op/presence/draft.saved 事件经 `cmx:flow:collab:{tenant}:{defKey}` 频道跨副本转发（不同副本上的编辑者互相可见）。未配置维持进程内单副本语义（零行为变化）。key/切换语义详见 [11 配置参考 §11.4.5](11-configuration-reference.md)。
 
 ## 6.6 三个共享响应视图
 

@@ -146,7 +146,9 @@ claim 宽容解析：`sub`→用户；租户 claim 缺省 `default`；角色接�
 | `mode` / `cluster_urls` | 可选 | standalone | 集群模式见平台 `CONFIG_MANUAL.md` §Redis |
 | `retry_secs` / `max_retries` | 可选 | 5 / 12 | init 失败重试节奏（默认 ≈1 分钟后放弃启动；测试可调小） |
 
-key/频道统一 `cmx:flow:` 前缀（`cmx:flow:cache:invalidate` 频道）；失效消息含 `tenant`/`src`（db-per-tenant 定位 + 跳过自身）。字段全集见平台 `CONFIG_MANUAL.md`（`[redis]` 段为平台通用段，flow 语义如上）。
+key/频道统一 `cmx:flow:` 前缀：失效频道 `cmx:flow:cache:invalidate`（R4.2，载荷含 `tenant`/`src`——db-per-tenant 定位 + 跳过自身）、SSE 事件桥频道 `cmx:flow:sse`（R4.3）、协同频道 pattern `cmx:flow:collab:*`（R4.4，per-草稿 `cmx:flow:collab:{tenant}:{defKey}`，载荷含 `src` 防回环）。协同状态外置 key（R4.4）：`cmx:flow:collab:seq:{tenant}:{defKey}`（op 单调 seq，Redis INCR，持久）与 `cmx:flow:collab:presence:{tenant}:{defKey}`（在线会话 HASH，桶 EXPIRE 60s + 读侧过滤）——**注意** buffer 层 key 自动加 `cmx:` 前缀（模块内写 `flow:collab:...`，实际落库即上述全名）。字段全集见平台 `CONFIG_MANUAL.md`（`[redis]` 段为平台通用段，flow 语义如上）。
+
+> **协同多副本切换语义**（R4.4）：启用/禁用 `[redis]` 是部署事件——切换瞬间 presence 两态不迁移（超 TTL 自然消亡）、seq 若 Redis 侧清零会与内存计数重叠（仅影响 M2 LWW 判据），建议无编辑会话期切换。
 
 配套 `[flow]` 键：
 
