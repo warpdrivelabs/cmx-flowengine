@@ -1154,8 +1154,12 @@ pub async fn query_deliveries(db_id: &str, tenant: &str, f: &DlvFilter) -> Resul
     let (page, size) = f.norm();
     let mut params: Vec<DataValue> = vec![DataValue::String(tenant.to_string())];
     let mut pn = 1;
+    // 租户归属：活订阅者按租户匹配；订阅者已删的「孤儿流水」凭 subscriber_name 快照保留
+    // 可查（delete_subscriber 有终态守卫但不清流水，审计诉求）。⚠️ 孤儿行无租户落点
+    // （表无 tenant_id 列）——多租户贯通（技术债 005）时补列收紧，单租户形态下无泄漏面。
     let mut cond = format!(
-        "d.subscriber_id IN (SELECT id FROM cmx_flow_event_subscriber WHERE tenant_id = ${pn})"
+        "(d.subscriber_id IN (SELECT id FROM cmx_flow_event_subscriber WHERE tenant_id = ${pn}) \
+          OR NOT EXISTS (SELECT 1 FROM cmx_flow_event_subscriber s2 WHERE s2.id = d.subscriber_id))"
     );
     if let Some(sid) = f.subscriber_id {
         pn += 1;

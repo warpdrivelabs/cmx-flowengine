@@ -51,10 +51,6 @@ impl Entity {
     }
 }
 
-fn esc(s: &str) -> String {
-    s.replace('\'', "''")
-}
-
 impl IdentityStore {
     pub fn new(db_id: impl Into<String>) -> Self {
         Self {
@@ -170,34 +166,34 @@ impl IdentityStore {
         Ok(id)
     }
 
-    /// 软删除一条实体（archived=1）。
+    /// 软删除一条实体（archived=1）。表名来自受控枚举（非用户输入）；id 参数化。
     pub async fn delete(&self, entity: Entity, id: &str) -> IdentityResult<()> {
         let sql = format!(
-            "UPDATE {} SET archived = 1, updated_at = now() WHERE id = '{}'",
-            entity.table(),
-            esc(id)
+            "UPDATE {} SET archived = 1, updated_at = now() WHERE id = $1",
+            entity.table()
         );
-        execute_sql(&self.db_id, None, &sql)
+        let params = SqlParams::DataValues(vec![DataValue::String(id.to_string())]);
+        execute_sql_with_params(&self.db_id, None, &sql, params)
             .await
             .map_err(|e| IdentityError::Backend(format!("删除失败: {e}")))?;
         Ok(())
     }
 
-    /// 设置用户的角色集合（先清后插；用于用户编辑页的角色多选）。
+    /// 设置用户的角色集合（先清后插；用于用户编辑页的角色多选）。值全参数化。
     pub async fn set_user_roles(&self, user_id: &str, role_ids: &[String]) -> IdentityResult<()> {
-        let uid = esc(user_id);
-        let del = format!("DELETE FROM fid_user_role WHERE user_id = '{uid}'");
-        execute_sql(&self.db_id, None, &del)
+        let del = "DELETE FROM fid_user_role WHERE user_id = $1";
+        let del_params = SqlParams::DataValues(vec![DataValue::String(user_id.to_string())]);
+        execute_sql_with_params(&self.db_id, None, del, del_params)
             .await
             .map_err(|e| IdentityError::Backend(format!("清角色失败: {e}")))?;
         for rid in role_ids {
-            let sql = format!(
-                "INSERT INTO fid_user_role (user_id, role_id, archived) VALUES ('{}','{}',0) \
-                 ON CONFLICT (user_id, role_id) DO UPDATE SET archived=0",
-                uid,
-                esc(rid)
-            );
-            execute_sql(&self.db_id, None, &sql)
+            let sql = "INSERT INTO fid_user_role (user_id, role_id, archived) VALUES ($1, $2, 0) \
+                 ON CONFLICT (user_id, role_id) DO UPDATE SET archived = 0";
+            let params = SqlParams::DataValues(vec![
+                DataValue::String(user_id.to_string()),
+                DataValue::String(rid.clone()),
+            ]);
+            execute_sql_with_params(&self.db_id, None, sql, params)
                 .await
                 .map_err(|e| IdentityError::Backend(format!("加角色失败: {e}")))?;
         }

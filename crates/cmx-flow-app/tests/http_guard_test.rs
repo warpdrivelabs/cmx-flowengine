@@ -107,8 +107,83 @@ async fn reject_identity_mismatch_is_403() {
     let (status, body) = tenant::scope(ctx(Some("u1"), &[]), async {
         call("POST", "/flow/tasks/t-1/reject", Some(json!({
             "instanceId": "i-1", "fromUser": "u2"
-        }))).await
+        })))
+            .await
     }).await;
     assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
     assert!(body.contains("IDENTITY_MISMATCH"), "{body}");
+}
+
+// ————————————————————— 018 补充：写闸命名空间 / 发起白名单 / 委托令牌 —————————————————————
+
+/// 最小合法 BPMN（start → end），process id 即派生 key（与 validate_bpmn 同源）。
+fn minimal_bpmn(process_id: &str) -> String {
+    format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<definitions xmlns="http://www.omg.org/spec/BPMN/20100524/MODEL">
+  <process id="{process_id}" name="最小流程" isExecutable="true">
+    <startEvent id="start"/>
+    <sequenceFlow id="s0" sourceRef="start" targetRef="done"/>
+    <endEvent id="done"/>
+  </process>
+</definitions>"#
+    )
+}
+
+/// 006 写闸命名空间：system=mdm 的 key 存 BPMN 派生 key 不带 `mdm_` 前缀的草稿 →
+/// 403 NAMESPACE_MISMATCH（闸在 validate 之后、flow() 之前，DB 不可达不影响断言）。
+#[tokio::test]
+async fn draft_write_gate_rejects_cross_namespace_key() {
+    let c = ctx(None, &["service"]).with_system(Some("mdm".into()));
+    let (status, body) = tenant::scope(c, async {
+        call("POST", "/flow/definitions/draft", Some(json!({
+            "name": "越权草稿", "bpmnXml": minimal_bpmn("other_proc")
+        })))
+        .await
+    }).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    assert!(body.contains("NAMESPACE_MISMATCH"), "{body}");
+}
+
+/// 006 写闸命名空间（放行路径）：key 带 `mdm_` 前缀 → 过闸（非 403；后续 DB 不可达属预期）。
+#[tokio::test]
+async fn draft_write_gate_allows_own_namespace_key() {
+    let c = ctx(None, &["service"]).with_system(Some("mdm".into()));
+    let (status, body) = tenant::scope(c, async {
+        call("POST", "/flow/definitions/draft", Some(json!({
+            "name": "本系统草稿", "bpmnXml": minimal_bpmn("mdm_cr")
+        })))
+        .await
+    }).await;
+    assert_ne!(status, StatusCode::FORBIDDEN, "{body}");
+    assert!(!body.contains("NAMESPACE_MISMATCH"), "{body}");
+}
+
+/// 003 定义白名单：key 声明 allowedDefinitionKeys=["mdm_cr"]，发起 other → 403
+/// DEFINITION_NOT_ALLOWED（闸在 flow() 之前）。
+#[tokio::test]
+async fn start_rejects_definition_outside_allowlist() {
+    let c = ctx(None, &["service"])
+        .with_system(Some("mdm".into()))
+        .with_allowed_definition_keys(vec!["mdm_cr".into()]);
+    let (status, body) = tenant::scope(c, async {
+        call("POST", "/flow/instances", Some(json!({ "definitionKey": "other_proc" })))
+            .await
+    }).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    assert!(body.contains("DEFINITION_NOT_ALLOWED"), "{body}");
+}
+
+/// 004/003-3 委托令牌 fail-close：验签失败的委托令牌 + 发起 → 400
+/// DELEGATION_TOKEN_INVALID（不静默降级为纯服务身份）。
+#[tokio::test]
+async fn start_rejects_failed_delegation_token() {
+    let mut c = ctx(None, &["service"]);
+    c.delegation_failed = true;
+    let (status, body) = tenant::scope(c, async {
+        call("POST", "/flow/instances", Some(json!({ "definitionKey": "mdm_cr" })))
+            .await
+    }).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert!(body.contains("DELEGATION_TOKEN_INVALID"), "{body}");
 }

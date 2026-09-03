@@ -1111,3 +1111,98 @@ pub async fn cc_owner(cc_id: &str) -> Result<Option<String>, String> {
             _ => None,
         }))
 }
+
+// ————————————————————— 查询构建单测（018） —————————————————————
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// SqlCond：`$?` 占位按加入顺序自动编号；空条件恒真（1=1）。
+    #[test]
+    fn sql_cond_numbers_placeholders_in_order() {
+        let mut c = SqlCond::new();
+        assert_eq!(c.sql(), "1=1");
+        c.push("t.assignee = $?", "u1");
+        c.push("i.definition_key = $?", "k1");
+        assert_eq!(c.sql(), "t.assignee = $1 AND i.definition_key = $2");
+        assert_eq!(c.params.len(), 2);
+        assert_eq!(
+            c.params.iter().map(|v| match v {
+                DataValue::String(s) => s.clone(),
+                other => format!("{other:?}"),
+            }).collect::<Vec<_>>(),
+            vec!["u1", "k1"]
+        );
+    }
+
+    /// like_escape：先转义转义符本身，再转义 % 与 _（配对 SQL `ESCAPE '\'`）。
+    #[test]
+    fn like_escape_covers_backslash_percent_underscore() {
+        assert_eq!(like_escape("plain"), "plain");
+        assert_eq!(like_escape("100%_a\\b"), "100\\%\\_a\\\\b");
+    }
+
+    /// TodoFilter::like：空/空白关键字不过滤；pattern = 小写 + % 包裹 + 通配符转义。
+    #[test]
+    fn todo_filter_like_pattern() {
+        let mut f = TodoFilter::default();
+        assert!(f.like().is_none());
+        f.keyword = Some("   ".into());
+        assert!(f.like().is_none());
+        f.keyword = Some("CR-001 %x".into());
+        assert_eq!(f.like().as_deref(), Some("%cr-001 \\%x%"));
+    }
+
+    /// TodoFilter::norm：页码 ≥1、每页 [1,200]。
+    #[test]
+    fn todo_filter_norm_clamps() {
+        let f = TodoFilter { page: 0, page_size: 0, ..Default::default() };
+        assert_eq!(f.norm(), (1, 1));
+        let f = TodoFilter { page: 3, page_size: 500, ..Default::default() };
+        assert_eq!(f.norm(), (3, 200));
+    }
+
+    /// append_task_conds：definition_key/node_bpmn_id 逐条追加；关键字 pattern 占
+    /// 三个连续占位符（同一 pattern 三列 OR），占位号顺延既有参数。
+    #[test]
+    fn append_task_conds_keyword_takes_three_placeholders() {
+        let mut c = SqlCond::new();
+        c.push("t.assignee = $?", "u1");
+        let mut f = TodoFilter::default();
+        f.definition_key = Some("k1".into());
+        f.node_bpmn_id = Some("n1".into());
+        f.keyword = Some("ab".into());
+        append_task_conds(&mut c, &f);
+        let sql = c.sql();
+        assert!(sql.contains("i.definition_key = $2"), "{sql}");
+        assert!(sql.contains("t.node_bpmn_id = $3"), "{sql}");
+        assert!(sql.contains("LIKE $4 ESCAPE"), "{sql}");
+        assert!(sql.contains("LIKE $5 ESCAPE"), "{sql}");
+        assert!(sql.contains("LIKE $6 ESCAPE"), "{sql}");
+        assert_eq!(c.params.len(), 6);
+    }
+
+    /// filter_system：system_id 为空/空白不过滤；有值落表前缀列，占位号顺延。
+    #[test]
+    fn filter_system_adds_prefixed_clause_only_when_set() {
+        let mut c = SqlCond::new();
+        c.push("t.assignee = $?", "u1");
+        // None 与空白串都不过滤。
+        filter_system(&mut c, &TodoFilter::default(), "i.");
+        filter_system(
+            &mut c,
+            &TodoFilter { system_id: Some("  ".into()), ..Default::default() },
+            "i.",
+        );
+        assert_eq!(c.clauses.len(), 1);
+        // 有值：列带传入前缀，占位号顺延（$2）。
+        let f = TodoFilter { system_id: Some("mdm".into()), ..Default::default() };
+        filter_system(&mut c, &f, "i.");
+        assert_eq!(c.clauses[1], "i.system_id = $2");
+        assert_eq!(c.params.len(), 2);
+        let mut bare = SqlCond::new();
+        filter_system(&mut bare, &f, "");
+        assert_eq!(bare.clauses, vec!["system_id = $1".to_string()]);
+    }
+}

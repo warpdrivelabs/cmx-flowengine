@@ -55,15 +55,26 @@ async fn setup_db() -> Option<String> {
 /// 建表 + 清空本测试租户的旧数据（幂等重跑）。
 async fn fresh(db_id: &str) {
     event_store::ensure_schema(db_id).await.expect("建表失败");
+    // 前两条带 $1 占位（按租户参数化）；后三条为字面量 LIKE，无占位符不得传参
+    //（PG 参数数须与占位符严格一致，多传即 Parameters(1, 0) 报错——存量 bug 已修）。
+    // 第一条同 query_deliveries 的孤儿口径：订阅者已删的流水也要清，防跨用例残留
+    //（subscriber_delete_guard 会留下孤儿流水，半连接清不掉会污染后续用例计数）。
     for sql in [
         "DELETE FROM cmx_flow_event_delivery WHERE subscriber_id IN \
-         (SELECT id FROM cmx_flow_event_subscriber WHERE tenant_id = $1)",
+         (SELECT id FROM cmx_flow_event_subscriber WHERE tenant_id = $1) \
+         OR subscriber_id NOT IN (SELECT id FROM cmx_flow_event_subscriber)",
         "DELETE FROM cmx_flow_event_subscriber WHERE tenant_id = $1",
+    ] {
+        execute_sql_with_params_wrap(db_id, sql, TEST_TENANT).await;
+    }
+    for sql in [
         "DELETE FROM cmx_flow_def_group WHERE name LIKE 'it-grp-%'",
         "UPDATE cmx_flow_definition SET group_id = NULL WHERE key LIKE 'it_def_%'",
         "DELETE FROM cmx_flow_definition WHERE key LIKE 'it_def_%'",
     ] {
-        execute_sql_with_params_wrap(db_id, sql, TEST_TENANT).await;
+        cmx_database_pg::execute_sql(db_id, None, sql)
+            .await
+            .expect("清理旧数据失败");
     }
 }
 

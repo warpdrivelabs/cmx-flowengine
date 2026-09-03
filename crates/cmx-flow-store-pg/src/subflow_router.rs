@@ -13,7 +13,9 @@
 
 use async_trait::async_trait;
 use cmx_core::model::cell::DataValue;
-use cmx_database_pg::{SqlParams, execute_sql, execute_sql_with_params, query_sql};
+use cmx_database_pg::{
+    SqlParams, execute_sql, execute_sql_with_params, query_sql, query_sql_with_params,
+};
 use cmx_flow_model::{RouteError, RouteResult, SubflowRouter};
 
 /// 子流程组织路由器。持目标 db_id（绑定表 + cmx_org 所在库），所有查询走该库。
@@ -95,9 +97,14 @@ impl PgSubflowRouter {
         self.dim_specs.get(dim_key).cloned()
     }
 
-    /// 执行一条只取首行 target_definition_key 的查询；无行 → None。
-    async fn query_one_target(&self, sql: &str, tag: &str) -> RouteResult<Option<String>> {
-        let ds = query_sql(&self.db_id, None, sql, tag)
+    /// 执行一条只取首行 target_definition_key 的查询（值全参数化）；无行 → None。
+    async fn query_one_target(
+        &self,
+        sql: &str,
+        params: SqlParams,
+        tag: &str,
+    ) -> RouteResult<Option<String>> {
+        let ds = query_sql_with_params(&self.db_id, None, sql, params, tag)
             .await
             .map_err(|e| RouteError::Backend(format!("查询子流程绑定失败: {e}")))?;
         let schema = ds.schema.as_ref();
@@ -128,19 +135,24 @@ impl PgSubflowRouter {
             return Ok(Vec::new());
         }
         let (tbl, idc, pc) = (&spec.table, &spec.id_col, &spec.path_col);
-        let d = esc(&spec.delim);
-        let v = esc(dim_value);
+        // 表/列名经白名单校验只能拼接；值参数化（$1 维度取值 / $2 分隔符）。
         let sql = format!(
             "SELECT a.\"{idc}\" AS anc_id \
-             FROM \"{tbl}\" a JOIN \"{tbl}\" s ON s.\"{idc}\" = '{v}' \
+             FROM \"{tbl}\" a JOIN \"{tbl}\" s ON s.\"{idc}\" = $1 \
              WHERE a.\"{idc}\" <> s.\"{idc}\" \
                AND a.\"{pc}\" IS NOT NULL AND s.\"{pc}\" IS NOT NULL \
-               AND (s.\"{pc}\" = a.\"{pc}\" OR s.\"{pc}\" LIKE a.\"{pc}\" || '{d}' || '%') \
+               AND (s.\"{pc}\" = a.\"{pc}\" OR s.\"{pc}\" LIKE a.\"{pc}\" || $2 || '%') \
              ORDER BY length(a.\"{pc}\") DESC"
         );
-        let ds = query_sql(&self.db_id, None, &sql, "dim_ancestors")
-            .await
-            .map_err(|e| RouteError::Backend(format!("查询维度祖先失败: {e}")))?;
+        let ds = query_sql_with_params(
+            &self.db_id,
+            None,
+            &sql,
+            str_params(vec![dim_value, &spec.delim]),
+            "dim_ancestors",
+        )
+        .await
+        .map_err(|e| RouteError::Backend(format!("查询维度祖先失败: {e}")))?;
         let schema = ds.schema.as_ref();
         let mut out = Vec::with_capacity(ds.row_count());
         for row in ds.iter() {
@@ -156,9 +168,9 @@ impl PgSubflowRouter {
     }
 }
 
-/// 单引号转义（值来自 BPMN 定义 / 实例组织，无强注入面，仍防御）。
-fn esc(s: &str) -> String {
-    s.replace('\'', "''")
+/// 字符串值参数集（017：全参数化，替代 esc 单引号转义拼接）。
+fn str_params(vals: Vec<&str>) -> SqlParams {
+    SqlParams::DataValues(vals.into_iter().map(|s| DataValue::String(s.to_string())).collect())
 }
 
 #[async_trait]
@@ -169,18 +181,15 @@ impl SubflowRouter for PgSubflowRouter {
         dim_key: &str,
         dim_value: Option<&str>,
     ) -> RouteResult<String> {
-        let k = esc(called_key);
-        let dk = esc(dim_key);
-
         // 有维度取值：先精确，再（若该维度是自分级字典）沿其物化路径向上继承。
         if let Some(dv) = dim_value {
-            let v = esc(dv);
             // 1) 精确：本维度取值的启用绑定。
-            let exact = format!(
-                "SELECT target_definition_key FROM cmx_flow_subflow_binding \
-                 WHERE called_key = '{k}' AND dim_key = '{dk}' AND dim_value = '{v}' AND enabled = TRUE LIMIT 1"
-            );
-            if let Some(t) = self.query_one_target(&exact, "subflow_exact").await? {
+            let exact = "SELECT target_definition_key FROM cmx_flow_subflow_binding \
+                 WHERE called_key = $1 AND dim_key = $2 AND dim_value = $3 AND enabled = TRUE LIMIT 1";
+            if let Some(t) = self
+                .query_one_target(exact, str_params(vec![called_key, dim_key, dv]), "subflow_exact")
+                .await?
+            {
                 return Ok(t);
             }
             // 2) 继承（RD1）：该维度是自分级字典时，沿其物化路径向上找最近祖先的绑定（path 最长=最近）。
@@ -191,12 +200,16 @@ impl SubflowRouter for PgSubflowRouter {
             if let Some(resolver) = &self.dim_resolver {
                 let ancestors = resolver.ancestors(dim_key, dv).await?;
                 for anc in &ancestors {
-                    let av = esc(anc);
-                    let sql = format!(
-                        "SELECT target_definition_key FROM cmx_flow_subflow_binding \
-                         WHERE called_key = '{k}' AND dim_key = '{dk}' AND dim_value = '{av}' AND enabled = TRUE LIMIT 1"
-                    );
-                    if let Some(t) = self.query_one_target(&sql, "subflow_inherit_dimresolver").await? {
+                    let sql = "SELECT target_definition_key FROM cmx_flow_subflow_binding \
+                         WHERE called_key = $1 AND dim_key = $2 AND dim_value = $3 AND enabled = TRUE LIMIT 1";
+                    if let Some(t) = self
+                        .query_one_target(
+                            sql,
+                            str_params(vec![called_key, dim_key, anc]),
+                            "subflow_inherit_dimresolver",
+                        )
+                        .await?
+                    {
                         return Ok(t);
                     }
                 }
@@ -207,21 +220,28 @@ impl SubflowRouter for PgSubflowRouter {
                     && is_safe_ident(&spec.path_col)
                 {
                     let (tbl, idc, pc) = (&spec.table, &spec.id_col, &spec.path_col);
-                    let d = esc(&spec.delim);
+                    // 表/列名只能拼接（白名单后）；值参数化（$1 维度取值 / $2 called_key / $3 dim_key / $4 分隔符）。
                     // 追加分隔符修边界 bug：`self.path LIKE anc.path || delim || '%'`，
                     // 使 `/a` 不再错配 `/ab`（祖先自身用 self=anc 的等值覆盖）。
                     let inherited = format!(
                         "SELECT b.target_definition_key \
                          FROM cmx_flow_subflow_binding b \
                          JOIN \"{tbl}\" anc  ON anc.\"{idc}\" = b.dim_value \
-                         JOIN \"{tbl}\" self_e ON self_e.\"{idc}\" = '{v}' \
-                         WHERE b.called_key = '{k}' AND b.dim_key = '{dk}' AND b.enabled = TRUE \
+                         JOIN \"{tbl}\" self_e ON self_e.\"{idc}\" = $1 \
+                         WHERE b.called_key = $2 AND b.dim_key = $3 AND b.enabled = TRUE \
                            AND self_e.\"{pc}\" IS NOT NULL AND anc.\"{pc}\" IS NOT NULL \
                            AND (self_e.\"{pc}\" = anc.\"{pc}\" \
-                                OR self_e.\"{pc}\" LIKE anc.\"{pc}\" || '{d}' || '%') \
+                                OR self_e.\"{pc}\" LIKE anc.\"{pc}\" || $4 || '%') \
                          ORDER BY length(anc.\"{pc}\") DESC LIMIT 1"
                     );
-                    if let Some(t) = self.query_one_target(&inherited, "subflow_inherit").await? {
+                    if let Some(t) = self
+                        .query_one_target(
+                            &inherited,
+                            str_params(vec![dv, called_key, dim_key, &spec.delim]),
+                            "subflow_inherit",
+                        )
+                        .await?
+                    {
                         return Ok(t);
                     }
                 }
@@ -229,11 +249,12 @@ impl SubflowRouter for PgSubflowRouter {
         }
 
         // 3) 兜底：dim_value IS NULL 的默认绑定。
-        let default = format!(
-            "SELECT target_definition_key FROM cmx_flow_subflow_binding \
-             WHERE called_key = '{k}' AND dim_key = '{dk}' AND dim_value IS NULL AND enabled = TRUE LIMIT 1"
-        );
-        if let Some(t) = self.query_one_target(&default, "subflow_default").await? {
+        let default = "SELECT target_definition_key FROM cmx_flow_subflow_binding \
+             WHERE called_key = $1 AND dim_key = $2 AND dim_value IS NULL AND enabled = TRUE LIMIT 1";
+        if let Some(t) = self
+            .query_one_target(default, str_params(vec![called_key, dim_key]), "subflow_default")
+            .await?
+        {
             return Ok(t);
         }
 
@@ -324,18 +345,21 @@ impl PgSubflowBindingStore {
     /// RD2：返回 dim_key/dim_value；org 维度 LEFT JOIN cmx_org 带出组织名，其余维度展示名先等于 dim_value
     /// （app 层可用 DimensionCatalog 二次补名）。
     pub async fn list_by_key(&self, called_key: &str) -> Result<Vec<SubflowBinding>, String> {
-        let sql = format!(
-            "SELECT b.id, b.called_key, b.dim_key, b.dim_value, o.name AS dim_value_name, \
+        let sql = "SELECT b.id, b.called_key, b.dim_key, b.dim_value, o.name AS dim_value_name, \
                     b.target_definition_key, b.enabled, b.remark \
              FROM cmx_flow_subflow_binding b \
              LEFT JOIN cmx_org o ON b.dim_key = 'org' AND o.id = b.dim_value \
-             WHERE b.called_key = '{}' \
-             ORDER BY b.dim_key, (b.dim_value IS NULL), b.dim_value NULLS FIRST",
-            esc(called_key)
-        );
-        let ds = query_sql(&self.db_id, None, &sql, "subflow_binding_list")
-            .await
-            .map_err(|e| format!("查询绑定失败: {e}"))?;
+             WHERE b.called_key = $1 \
+             ORDER BY b.dim_key, (b.dim_value IS NULL), b.dim_value NULLS FIRST";
+        let ds = query_sql_with_params(
+            &self.db_id,
+            None,
+            sql,
+            str_params(vec![called_key]),
+            "subflow_binding_list",
+        )
+        .await
+        .map_err(|e| format!("查询绑定失败: {e}"))?;
         let schema = ds.schema.as_ref();
         let gs = |row: &cmx_core::model::data::dataset::Row, c: &str| -> Option<String> {
             match row.get_by_name(schema, c) {
@@ -403,20 +427,19 @@ impl PgSubflowBindingStore {
         remark: Option<&str>,
     ) -> Result<(), String> {
         // 先删同 (called_key, dim_key, dim_value) 的旧绑定（dim_value NULL 要特判），再插——避免同维度取值多条。
-        let del = match dim_value {
-            Some(v) => format!(
-                "DELETE FROM cmx_flow_subflow_binding WHERE called_key = '{}' AND dim_key = '{}' AND dim_value = '{}'",
-                esc(called_key),
-                esc(dim_key),
-                esc(v)
+        let (del, del_params) = match dim_value {
+            Some(v) => (
+                "DELETE FROM cmx_flow_subflow_binding \
+                 WHERE called_key = $1 AND dim_key = $2 AND dim_value = $3",
+                str_params(vec![called_key, dim_key, v]),
             ),
-            None => format!(
-                "DELETE FROM cmx_flow_subflow_binding WHERE called_key = '{}' AND dim_key = '{}' AND dim_value IS NULL",
-                esc(called_key),
-                esc(dim_key)
+            None => (
+                "DELETE FROM cmx_flow_subflow_binding \
+                 WHERE called_key = $1 AND dim_key = $2 AND dim_value IS NULL",
+                str_params(vec![called_key, dim_key]),
             ),
         };
-        execute_sql(&self.db_id, None, &del)
+        execute_sql_with_params(&self.db_id, None, del, del_params)
             .await
             .map_err(|e| format!("清理旧绑定失败: {e}"))?;
 

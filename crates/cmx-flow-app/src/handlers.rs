@@ -3154,3 +3154,131 @@ pub async fn delete_subflow_binding(
     rt.binding_store.delete(&id).await.map_err(msg_err)?;
     Ok(Json(ApiResp::ok(json!({ "deleted": id }))))
 }
+
+// ————————————————————— 授权闸单测（018） —————————————————————
+// 纯函数矩阵：tenant::scope 注入身份，无 DB / 无服务器（HTTP 拒绝路径另见 tests/http_guard_test.rs）。
+
+#[cfg(test)]
+mod authz_tests {
+    use super::*;
+    use crate::tenant::{self, TenantCtx};
+
+    fn ctx(user: Option<&str>, roles: &[&str]) -> TenantCtx {
+        let mut c =
+            TenantCtx::new("default").with_roles(roles.iter().map(|s| s.to_string()).collect());
+        c.user = user.map(str::to_string);
+        c
+    }
+
+    fn err_msg<T: std::fmt::Debug>(r: Result<T>) -> String {
+        r.err().map(|e| e.to_string()).unwrap_or_default()
+    }
+
+    /// ensure_write_access 三态：用户身份须 flow-admin；系统身份须落 `<system>_` 命名空间；
+    /// 无身份（off / legacy key）放行（两阶段过渡）。
+    #[tokio::test]
+    async fn write_access_matrix() {
+        // 无角色用户 → FLOW_ADMIN_REQUIRED
+        let r = tenant::scope(ctx(Some("u1"), &[]), async {
+            ensure_write_access("mdm_cr", "保存流程草稿")
+        })
+        .await;
+        assert!(err_msg(r).contains("FLOW_ADMIN_REQUIRED"));
+
+        // flow-admin 用户 → 放行（资源 key 不受命名空间约束——用户走角色闸）
+        let r = tenant::scope(ctx(Some("u1"), &["flow-admin"]), async {
+            ensure_write_access("任意key", "保存流程草稿")
+        })
+        .await;
+        assert!(r.is_ok(), "{}", err_msg(r));
+
+        // 系统身份 + key 不带 `<system>_` 前缀 → NAMESPACE_MISMATCH（跨系统撞名护栏）
+        let c = ctx(None, &["service"]).with_system(Some("mdm".into()));
+        let r = tenant::scope(c, async { ensure_write_access("other_cr", "发布流程定义") }).await;
+        assert!(err_msg(r).contains("NAMESPACE_MISMATCH"));
+
+        // 系统身份 + 前缀匹配 → 放行
+        let c = ctx(None, &["service"]).with_system(Some("mdm".into()));
+        let r = tenant::scope(c, async { ensure_write_access("mdm_cr", "发布流程定义") }).await;
+        assert!(r.is_ok(), "{}", err_msg(r));
+
+        // 无身份 → 放行
+        let r = tenant::scope(ctx(None, &[]), async {
+            ensure_write_access("x", "删除流程定义版本")
+        })
+        .await;
+        assert!(r.is_ok(), "{}", err_msg(r));
+    }
+
+    /// effective_query_user：服务端身份优先——不一致拒绝（非 admin）；flow-admin 真代查；
+    /// 无服务身份沿用 query 自报（off / 纯 key 显式形态）。
+    #[tokio::test]
+    async fn effective_query_user_matrix() {
+        // 无服务身份：query 缺省 → None；有值 → 原样
+        let r = tenant::scope(ctx(None, &[]), async { effective_query_user(None) }).await;
+        assert_eq!(r.unwrap(), None);
+        let r = tenant::scope(ctx(None, &[]), async { effective_query_user(Some("u2")) }).await;
+        assert_eq!(r.unwrap().as_deref(), Some("u2"));
+
+        // 服务身份 u1：query 一致 / 缺省 → u1
+        let r =
+            tenant::scope(ctx(Some("u1"), &[]), async { effective_query_user(Some("u1")) }).await;
+        assert_eq!(r.unwrap().as_deref(), Some("u1"));
+        let r = tenant::scope(ctx(Some("u1"), &[]), async { effective_query_user(None) }).await;
+        assert_eq!(r.unwrap().as_deref(), Some("u1"));
+
+        // 服务身份 u1 + query u2（非 admin）→ IDENTITY_MISMATCH（消「传谁查谁」枚举面）
+        let r =
+            tenant::scope(ctx(Some("u1"), &[]), async { effective_query_user(Some("u2")) }).await;
+        assert!(err_msg(r).contains("IDENTITY_MISMATCH"));
+
+        // flow-admin + query u2 → 真代查（X2-3b）
+        let r = tenant::scope(ctx(Some("boss"), &["flow-admin"]), async {
+            effective_query_user(Some("u2"))
+        })
+        .await;
+        assert_eq!(r.unwrap().as_deref(), Some("u2"));
+    }
+
+    /// ensure_definition_allowed：结构化 key 声明白名单后发起必须命中；空白名单不限。
+    #[tokio::test]
+    async fn definition_allowed_matrix() {
+        let c = ctx(None, &["service"]).with_allowed_definition_keys(vec!["mdm_cr".into()]);
+        let r = tenant::scope(c.clone(), async { ensure_definition_allowed("mdm_cr") }).await;
+        assert!(r.is_ok(), "{}", err_msg(r));
+        let r = tenant::scope(c, async { ensure_definition_allowed("other") }).await;
+        assert!(err_msg(r).contains("DEFINITION_NOT_ALLOWED"));
+        // legacy key（空白名单）→ 不限
+        let r = tenant::scope(ctx(None, &[]), async { ensure_definition_allowed("any") }).await;
+        assert!(r.is_ok(), "{}", err_msg(r));
+    }
+
+    /// require_actor_matches / ensure_delegation_valid：body 冒名拒绝（admin 豁免、无身份放行）；
+    /// 坏委托令牌 fail-close。
+    #[tokio::test]
+    async fn actor_and_delegation_gates() {
+        // 服务身份 u1 以 u2 名义执行 → IDENTITY_MISMATCH
+        let r = tenant::scope(ctx(Some("u1"), &[]), async {
+            require_actor_matches("u2", "审批")
+        })
+        .await;
+        assert!(err_msg(r).contains("IDENTITY_MISMATCH"));
+        // flow-admin 豁免；无身份放行
+        let r = tenant::scope(ctx(Some("boss"), &["flow-admin"]), async {
+            require_actor_matches("u2", "审批")
+        })
+        .await;
+        assert!(r.is_ok(), "{}", err_msg(r));
+        let r =
+            tenant::scope(ctx(None, &[]), async { require_actor_matches("u2", "审批") }).await;
+        assert!(r.is_ok(), "{}", err_msg(r));
+
+        // 坏委托令牌 → DELEGATION_TOKEN_INVALID（动作端点 fail-close）
+        let mut c = ctx(Some("u1"), &[]);
+        c.delegation_failed = true;
+        let r = tenant::scope(c, async { ensure_delegation_valid() }).await;
+        assert!(err_msg(r).contains("DELEGATION_TOKEN_INVALID"));
+        let r = tenant::scope(ctx(Some("u1"), &[]), async { ensure_delegation_valid() }).await;
+        assert!(r.is_ok(), "{}", err_msg(r));
+    }
+}

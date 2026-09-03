@@ -6,15 +6,17 @@
  *   cmx_flow_definition_version  —— 版本历史（不可变，每次 publish 追加一行 bpmn_xml 快照）
  * 约束遵循：cmx_ 前缀；无外键（def_key 关联 + 索引替代）；DDL 幂等。
  *
- * 写路径一律参数化（bpmn_xml 可能含单引号，绝不拼字面量）；读路径 id/key 用字面量拼接时
- * 走 esc 转义防御。时间戳可空列绑 NULL 用 DataValue::NullTyped(Timestamp)（tokio-postgres 严格类型）。
+ * 写路径一律参数化（bpmn_xml 可能含单引号，绝不拼字面量）；读路径 key/版本号同样走参数化
+ * （017 清零 esc 拼接）。时间戳可空列绑 NULL 用 DataValue::NullTyped(Timestamp)（tokio-postgres 严格类型）。
  */
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use cmx_core::model::cell::{DataValue, SqlTypeMarker};
 use cmx_core::model::data::dataset::{Row, Schema};
-use cmx_database_pg::{SqlParams, execute_sql, execute_sql_with_params, query_sql};
+use cmx_database_pg::{
+    SqlParams, execute_sql, execute_sql_with_params, query_sql, query_sql_with_params,
+};
 
 use crate::{
     DefError, DefResult, DefinitionRecord, DefinitionState, DefinitionStore, PublishedEntry,
@@ -134,14 +136,17 @@ impl DefinitionStore for PgDefinitionStore {
     }
 
     async fn get(&self, key: &str) -> DefResult<Option<DefinitionRecord>> {
-        let sql = format!(
-            "SELECT key, name, domain, application, module, category, state, active_version, draft_xml, group_id, updated_at, updated_by \
-             FROM cmx_flow_definition WHERE key = '{}'",
-            esc(key)
-        );
-        let ds = query_sql(&self.db_id, None, &sql, "flow_def_get")
-            .await
-            .map_err(|e| DefError::Backend(format!("查询定义失败: {e}")))?;
+        let sql = "SELECT key, name, domain, application, module, category, state, active_version, draft_xml, group_id, updated_at, updated_by \
+             FROM cmx_flow_definition WHERE key = $1";
+        let ds = query_sql_with_params(
+            &self.db_id,
+            None,
+            sql,
+            SqlParams::DataValues(vec![DataValue::String(key.to_string())]),
+            "flow_def_get",
+        )
+        .await
+        .map_err(|e| DefError::Backend(format!("查询定义失败: {e}")))?;
         let schema = ds.schema.as_ref();
         match ds.iter().next() {
             Some(row) => Ok(Some(row_to_record(row, schema, true)?)),
@@ -184,13 +189,16 @@ impl DefinitionStore for PgDefinitionStore {
     }
 
     async fn max_version(&self, def_key: &str) -> DefResult<i32> {
-        let sql = format!(
-            "SELECT COALESCE(MAX(version), 0) AS v FROM cmx_flow_definition_version WHERE def_key = '{}'",
-            esc(def_key)
-        );
-        let ds = query_sql(&self.db_id, None, &sql, "flow_def_maxver")
-            .await
-            .map_err(|e| DefError::Backend(format!("查询最大版本失败: {e}")))?;
+        let sql = "SELECT COALESCE(MAX(version), 0) AS v FROM cmx_flow_definition_version WHERE def_key = $1";
+        let ds = query_sql_with_params(
+            &self.db_id,
+            None,
+            sql,
+            SqlParams::DataValues(vec![DataValue::String(def_key.to_string())]),
+            "flow_def_maxver",
+        )
+        .await
+        .map_err(|e| DefError::Backend(format!("查询最大版本失败: {e}")))?;
         let schema = ds.schema.as_ref();
         match ds.iter().next() {
             Some(row) => Ok(get_i64(row, schema, "v").max(0) as i32),
@@ -199,15 +207,20 @@ impl DefinitionStore for PgDefinitionStore {
     }
 
     async fn get_version(&self, def_key: &str, version: i32) -> DefResult<Option<VersionRecord>> {
-        let sql = format!(
-            "SELECT id, def_key, version, bpmn_xml, note, published_at, published_by \
-             FROM cmx_flow_definition_version WHERE def_key = '{}' AND version = {}",
-            esc(def_key),
-            version
-        );
-        let ds = query_sql(&self.db_id, None, &sql, "flow_def_getver")
-            .await
-            .map_err(|e| DefError::Backend(format!("查询定义版本失败: {e}")))?;
+        let sql = "SELECT id, def_key, version, bpmn_xml, note, published_at, published_by \
+             FROM cmx_flow_definition_version WHERE def_key = $1 AND version = $2";
+        let ds = query_sql_with_params(
+            &self.db_id,
+            None,
+            sql,
+            SqlParams::DataValues(vec![
+                DataValue::String(def_key.to_string()),
+                DataValue::Int(version as i64),
+            ]),
+            "flow_def_getver",
+        )
+        .await
+        .map_err(|e| DefError::Backend(format!("查询定义版本失败: {e}")))?;
         let schema = ds.schema.as_ref();
         match ds.iter().next() {
             Some(row) => Ok(Some(row_to_version(row, schema)?)),
@@ -216,14 +229,17 @@ impl DefinitionStore for PgDefinitionStore {
     }
 
     async fn list_versions(&self, def_key: &str) -> DefResult<Vec<VersionMeta>> {
-        let sql = format!(
-            "SELECT def_key, version, note, published_at, published_by \
-             FROM cmx_flow_definition_version WHERE def_key = '{}' ORDER BY version DESC",
-            esc(def_key)
-        );
-        let ds = query_sql(&self.db_id, None, &sql, "flow_def_listver")
-            .await
-            .map_err(|e| DefError::Backend(format!("查询版本列表失败: {e}")))?;
+        let sql = "SELECT def_key, version, note, published_at, published_by \
+             FROM cmx_flow_definition_version WHERE def_key = $1 ORDER BY version DESC";
+        let ds = query_sql_with_params(
+            &self.db_id,
+            None,
+            sql,
+            SqlParams::DataValues(vec![DataValue::String(def_key.to_string())]),
+            "flow_def_listver",
+        )
+        .await
+        .map_err(|e| DefError::Backend(format!("查询版本列表失败: {e}")))?;
         let schema = ds.schema.as_ref();
         let mut out = Vec::with_capacity(ds.row_count());
         for row in ds.iter() {
@@ -409,9 +425,4 @@ fn get_opt_i64(row: &Row, schema: &Schema, col: &str) -> Option<i64> {
         Some(DataValue::Int(v)) => Some(*v),
         _ => None,
     }
-}
-
-/// 单引号转义（key/def_key 来自流程定义标识，无强注入面，仍防御）。
-fn esc(s: &str) -> String {
-    s.replace('\'', "''")
 }
