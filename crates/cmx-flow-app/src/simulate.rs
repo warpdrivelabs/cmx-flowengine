@@ -25,7 +25,7 @@ use cmx_flow_model::{
 use cmx_flow_store_pg::PgIamAssigneeResolver;
 
 use crate::engine::{current_iam_db_id, flow};
-use crate::resp::{ApiResp, FlowError, Result};
+use crate::resp::{ApiResp, Result};
 
 /// 单条出边是否可走（None/空/"-" = 无条件恒真；否则求值，出错视为不可走）。
 fn edge_open(sf: &SequenceFlow, vars: &Variables) -> bool {
@@ -107,21 +107,21 @@ pub async fn simulate_definition(Json(req): Json<SimulateReq>) -> Result<Json<Ap
                 .key
                 .as_deref()
                 .filter(|s| !s.is_empty())
-                .ok_or_else(|| FlowError::business_error("simulate 需 bpmnXml 或 key+version"))?;
+                .ok_or_else(|| crate::resp::biz_err("simulate 需 bpmnXml 或 key+version"))?;
             let v = req
                 .version
-                .ok_or_else(|| FlowError::business_error("按 key 模拟须给 version"))?;
+                .ok_or_else(|| crate::resp::biz_err("按 key 模拟须给 version"))?;
             rt.def_svc
                 .get_version(k, v)
                 .await
-                .map_err(|e| FlowError::business_error(format!("取版本失败: {e}")))?
+                .map_err(|e| crate::resp::biz_err(format!("取版本失败: {e}")))?
                 .map(|r| r.bpmn_xml)
-                .ok_or_else(|| FlowError::business_error(format!("定义 {k} v{v} 不存在")))?
+                .ok_or_else(|| crate::resp::biz_err(format!("定义 {k} v{v} 不存在")))?
         }
     };
 
     // 2) 编译 XML → IR（丢弃编译不过的定义，报可读错误）。
-    let def = compile(&xml).map_err(|e| FlowError::business_error(format!("编译失败: {e}")))?;
+    let def = compile(&xml).map_err(|e| crate::resp::biz_err(format!("编译失败: {e}")))?;
 
     // 3) 决策表 key→表（本轮①已落库；从 decision_store 装载，供 businessRuleTask 查表）。
     let mut decisions: HashMap<String, DecisionTable> = HashMap::new();

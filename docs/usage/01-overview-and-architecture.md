@@ -157,7 +157,7 @@ model ← bpmn ← engine ← {store-pg, adapters, identity, def} ← app ← {s
 ### 构建与测试
 
 ```bash
-cargo build                       # 编译全部 crate
+cargo build                       # 编译默认构建面（demo 需 -p cmx-flow-demo 显式构建）
 cargo test -p cmx-flow-tests      # 引擎端到端测试（内存态，无需 PG）
 ```
 

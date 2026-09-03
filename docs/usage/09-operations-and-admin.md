@@ -190,6 +190,37 @@ chassis 自带技术监控（免认证）：
 | `GET /_mon/deps` | 依赖拓扑（flow 是单个内嵌依赖 `{key:"flow", mode:"embedded", proxiable:true}`） |
 | `GET /api/flow/v1/clients` | 客户端遥测（业务侧） |
 
+## 9.10b Prometheus 指标 `GET /api/flow/ops/metrics`（013）
+
+ops 域暴露 Prometheus 文本格式指标（抓取不会 500——DB 不可达时计数类照常、快照类回 0）：
+
+| 指标 | 类型 | 含义 |
+|------|------|------|
+| `cmx_flow_business_errors_total` | counter | **全站业务失败数**（HTTP 200 + 信封 code=1；业务错误统一经 `resp::biz_err` 构造打点，R2 起为全站口径。⚠️ `engine_err`/`def_err` 兜底映射把引擎/持久化技术错误也计入——DB 抖动会推高计数，告警时结合 5xx 与 DB 侧指标判别） |
+| `cmx_flow_outbox_insert_errors_total` | counter | 事件投递行入队失败次数 |
+| `cmx_flow_emit_no_match_total` | counter | 事件零订阅命中次数（活跃订阅者存在但无规则命中） |
+| `cmx_flow_emit_null_defkey_total` | counter | 事件缺 definitionKey 次数 |
+| `cmx_flow_side_effect_errors_total` | counter | 旁路写失败次数（留痕/补偿） |
+| `cmx_flow_instances_running` | gauge | 运行中实例数 |
+| `cmx_flow_incidents_open` | gauge | OPEN incident 数 |
+| `cmx_flow_deadletter_jobs` | gauge | 异步作业死信数 |
+| `cmx_flow_delivery_*` | gauge | 事件投递行分状态存量 |
+
+**告警姿势（重点：业务错误是 HTTP 200）**——请求遥测中间件只采 HTTP 状态码，业务失败
+（信封 `code=1`）在状态码维度**计为成功**，不能用 5xx 告警兜住：
+
+```promql
+# 全站业务失败速率（business_errors 是 counter，用 increase 求速率）
+increase(cmx_flow_business_errors_total[5m]) > 20
+# 旁路写失败（留痕/补偿链路）即报
+increase(cmx_flow_side_effect_errors_total[5m]) > 0
+# 投递链路健康
+increase(cmx_flow_outbox_insert_errors_total[5m]) > 10
+```
+
+注意：计数器为**进程内 AtomicU64**——多副本部署时各副本独立计数，Prometheus 侧按
+instance 求和聚合（R4 多副本专项前的现状口径）。
+
 ## 9.11 崩溃恢复
 
 「等待态即提交点」保证崩溃安全：

@@ -180,13 +180,13 @@ fn engine_err(e: cmx_flow_engine::Error) -> FlowError {
     if let cmx_flow_engine::Error::Store(cmx_flow_model::StoreError::Conflict(msg)) = &e {
         return FlowError::conflict(format!("CONCURRENCY_CONFLICT: {msg}"));
     }
-    FlowError::business_error(e.to_string())
+    crate::resp::biz_err(e.to_string())
 }
 fn def_err(e: cmx_flow_def::DefError) -> FlowError {
-    FlowError::business_error(e.to_string())
+    crate::resp::biz_err(e.to_string())
 }
 fn msg_err(msg: String) -> FlowError {
-    FlowError::business_error(msg)
+    crate::resp::biz_err(msg)
 }
 
 // ═══════════ 授权 helpers（技术债 004 越权面收口，治理方案批次 3） ═══════════
@@ -873,9 +873,11 @@ pub struct BizLinkReq {
 
 /// 启动实例请求（F1 通用化）。
 ///
-/// 新形态：`variables` 携带任意业务/决策变量对象；`businessKey`/`orgId` 显式入参；
-/// 可选 `bizLink` 发起即绑单据。为不破坏 demo/存量调用，保留旧字段
-/// `applicant/amount/approvers` 作兼容垫片——`variables` 为空时从旧字段拼一个。
+/// `variables` 携带任意业务/决策变量对象；`businessKey`/`orgId` 显式入参；
+/// 可选 `bizLink` 发起即绑单据。
+/// 2026-09-03 R2（014）：旧字段 `applicant/amount/approvers` 兼容垫片与
+/// `CR-{applicant}` businessKey 兜底**已下线**——盘点确认仓内零调用方（task-form
+/// 走 variables + 显式 businessKey；tests 走引擎 API；demo 自有 StartReq 不经本端点）。
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StartReq {
@@ -895,35 +897,12 @@ pub struct StartReq {
     /// 发起即绑业务单据（可选）。
     #[serde(default)]
     biz_link: Option<BizLinkReq>,
-    // —— 向后兼容垫片（旧 demo/工作台调用形态） ——
-    #[serde(default)]
-    applicant: Option<String>,
-    #[serde(default)]
-    amount: Option<f64>,
-    #[serde(default)]
-    approvers: Option<Vec<String>>,
 }
 
 impl StartReq {
-    /// 归一变量：优先 `variables`，为空则从旧字段拼兼容垫片。
+    /// 归一变量：`variables` 对象直接采用（014 垫片下线后无旧字段拼装路径）。
     fn resolve_variables(&self) -> Variables {
-        if let Value::Object(m) = &self.variables
-            && !m.is_empty()
-        {
-            return Variables::from_json(self.variables.clone());
-        }
-        // 兼容垫片：旧调用只传 applicant/amount/approvers。
-        let mut vars = Variables::new();
-        if let Some(a) = &self.applicant {
-            vars.set("applicant", json!(a));
-        }
-        if let Some(amt) = self.amount {
-            vars.set("amount", json!(amt));
-        }
-        if let Some(ap) = &self.approvers {
-            vars.set("approvers", json!(ap));
-        }
-        vars
+        Variables::from_json(self.variables.clone())
     }
 }
 
@@ -960,11 +939,8 @@ pub async fn start_instance(
     {
         vars.set("initiator", json!(user));
     }
-    // businessKey 优先显式入参；兼容垫片下从 applicant 拼一个。
-    let biz_key = req
-        .business_key
-        .clone()
-        .or_else(|| req.applicant.as_ref().map(|a| format!("CR-{a}")));
+    // businessKey 只认显式入参（014 垫片下线，CR-{applicant} 兜底已删）。
+    let biz_key = req.business_key.clone();
 
     // 变量历史：发起初值（vars 随即被 start 消费，先留一份 JSON）。
     let init_vars_json = vars.to_json();
@@ -1123,7 +1099,7 @@ pub async fn cancel_instance(
         let initiator = instance_initiator(&rt, &id).await?;
         match initiator {
             Some(init) if init != user => {
-                return Err(FlowError::business_error("无权取消该实例（非发起人）"));
+                return Err(crate::resp::biz_err("无权取消该实例（非发起人）"));
             }
             Some(_) => {}
             None => {
@@ -1167,13 +1143,13 @@ pub async fn withdraw_instance(
             if let Some(init) = initiator
                 && init != user
             {
-                return Err(FlowError::business_error("无权取回该实例（非发起人）"));
+                return Err(crate::resp::biz_err("无权取回该实例（非发起人）"));
             }
             user
         }
         None => {
             if crate::auth::auth_middleware_active() {
-                return Err(FlowError::business_error(
+                return Err(crate::resp::biz_err(
                     "缺少用户身份，不能取回实例（需登录态或有效委托令牌）",
                 ));
             }
@@ -1316,7 +1292,7 @@ pub struct IdentityResolveReq {
 pub async fn resolve_identity(Json(req): Json<IdentityResolveReq>) -> Result<Json<Value>> {
     let _rt = flow().await?;
     let kind: CandidateKind = serde_json::from_value(json!(req.kind))
-        .map_err(|_| FlowError::business_error(format!("未知候选类型: {}", req.kind)))?;
+        .map_err(|_| crate::resp::biz_err(format!("未知候选类型: {}", req.kind)))?;
     let candidate = CandidateRef {
         kind,
         value: req.value.clone(),
@@ -1599,14 +1575,14 @@ pub async fn complete_task(
                     == Some(user.as_str())
                 || crate::biz_link::task_has_candidate(&rt, &task_id, &user).await;
             if !allowed {
-                return Err(FlowError::business_error(
+                return Err(crate::resp::biz_err(
                     "无权办理该任务：既非办理人也非候选",
                 ));
             }
         }
         None => {
             if crate::auth::auth_middleware_active() {
-                return Err(FlowError::business_error(
+                return Err(crate::resp::biz_err(
                     "缺少用户身份，不能办理任务（需登录态或有效委托令牌）",
                 ));
             }
@@ -2663,7 +2639,7 @@ pub async fn acquire_external_worker_jobs(
 ) -> Result<Json<ApiResp<Value>>> {
     let topic = match req.topic.as_deref().filter(|s| !s.is_empty()) {
         Some(t) => t.to_string(),
-        None => return Err(FlowError::business_error("external-worker 拉取必须指定 topic")),
+        None => return Err(crate::resp::biz_err("external-worker 拉取必须指定 topic")),
     };
     let rt = flow().await?;
     let jobs = rt
@@ -2828,7 +2804,7 @@ pub async fn get_instance_activities(
         .store()
         .list_activities_by_instance(&instance_id)
         .await
-        .map_err(|e| FlowError::business_error(format!("查询活动历史失败: {e}")))?;
+        .map_err(|e| crate::resp::biz_err(format!("查询活动历史失败: {e}")))?;
     let items: Vec<Value> = acts
         .iter()
         .map(|a| {
@@ -3030,7 +3006,7 @@ pub async fn list_dimension_entries(
             .dimension_specs
             .iter()
             .find(|d| d.dim_key == dim_key)
-            .ok_or_else(|| FlowError::business_error(format!("未注册的路由维度: {dim_key}")))?;
+            .ok_or_else(|| crate::resp::biz_err(format!("未注册的路由维度: {dim_key}")))?;
         rt.binding_store
             .list_dim_entries(&reg.spec, &reg.name_col, reg.parent_col.as_deref())
             .await

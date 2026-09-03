@@ -277,7 +277,7 @@ fn db() -> String {
 }
 
 fn msg_err(e: String) -> FlowError {
-    FlowError::business_error(e)
+    crate::resp::biz_err(e)
 }
 
 /// fail-fast 拒绝（→ HTTP 400）：守卫/校验统一走此形态（「以状态码判断」的接入方拿得到 400）。

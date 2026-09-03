@@ -262,21 +262,20 @@ query `?version=N`（可选，snake 无关，键名 `version`）。`data`：`{ke
 
 ## 6.8 逐端点：实例
 
-### `POST /instances` — 发起（camelCase，含通用 + 兼容字段）
+### `POST /instances` — 发起（camelCase）
 
 ```jsonc
 {
-  "definitionKey": "credit_approval",   // 缺省 "credit_approval"
-  "businessKey": "CR-2026-001",
+  "definitionKey": "credit_approval",   // 必传（缺省回落已废除，空值 400）
+  "businessKey": "CR-2026-001",         // 只认显式入参（CR-{applicant} 兜底已随 014 垫片下线）
   "orgId": "df_root",                    // 子流程路由/关系型候选人上下文
   "variables": { "applicant":"张三", "amount":80000, "initiator":"u_zhang" },
-  "bizLink": { "bizTable":"t_loan", "bizId":"L-001", "bizKey":"CR-001", "role":"main" },
-  // 兼容旧 demo 的扁平字段（可不用，推荐用 variables）：
-  "applicant": "张三", "amount": 80000, "approvers": ["u1","u2"]
+  "bizLink": { "bizTable":"t_loan", "bizId":"L-001", "bizKey":"CR-001", "role":"main" }
 }
 ```
 
 → `instance_view`。`bizLink` 用于绑定业务单据（见 [08](08-external-integration.md)）；绑定失败会回滚（取消）实例。
+业务变量一律走 `variables`（顶层 `applicant/amount/approvers` 扁平字段垫片已于 2026-09-03 下线——仓内零调用方）。
 
 ### `GET /instances` — 列实例
 

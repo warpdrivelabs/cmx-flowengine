@@ -13,3 +13,11 @@ pub use cmx_engine_kit::resp::{ApiResp, Result};
 
 /// 过渡期别名：handlers 既有 `FlowError::xxx` 引用零改动（构造器名已对齐 api-types）。
 pub use cmx_engine_kit::resp::Error as FlowError;
+
+/// 013 全站口径：业务失败统一计数 + 构造（HTTP 200 + code=1 信封，/metrics 暴露
+/// `cmx_flow_business_errors_total`）。**纪律：业务错误一律走本函数构造**——直接
+/// `FlowError::business_error` 不经过计数，会造成指标漏采（原 ops 3 端点局部口径即此因）。
+pub fn biz_err(msg: impl Into<String>) -> FlowError {
+    crate::ops::BUSINESS_ERRORS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    FlowError::business_error(msg)
+}

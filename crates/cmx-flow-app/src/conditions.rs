@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 
 use cmx_flow_model::{Variables, builtin_catalog, eval_condition, validate_syntax};
 
-use crate::resp::{ApiResp, FlowError, Result};
+use crate::resp::{ApiResp, Result};
 
 /// 求值请求：一条条件表达式 + 变量环境（JSON 对象，缺省空）。
 #[derive(Debug, Deserialize)]
@@ -39,7 +39,7 @@ pub async fn eval(Json(req): Json<EvalReq>) -> Result<Json<ApiResp<Value>>> {
             "result": b,
             "truthy": b,
         })))),
-        Err(e) => Err(FlowError::business_error(format!("条件求值失败: {e}"))),
+        Err(e) => Err(crate::resp::biz_err(format!("条件求值失败: {e}"))),
     }
 }
 

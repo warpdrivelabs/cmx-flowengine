@@ -34,7 +34,7 @@ crates/
 ## 快速开始
 
 ```bash
-# 编译全部 crate
+# 编译默认构建面（demo 不在内，需 cargo build -p cmx-flow-demo 显式构建）
 cargo build
 
 # 引擎测试（内存态，无需 PG）

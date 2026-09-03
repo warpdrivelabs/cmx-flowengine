@@ -16,13 +16,13 @@ use crate::engine::{current_flow_db_id, flow};
 use crate::resp::FlowError;
 
 fn msg_err(msg: String) -> FlowError {
-    // 013：业务失败统一计数（Prometheus /metrics 暴露）。
-    crate::ops::BUSINESS_ERRORS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    FlowError::business_error(msg)
+    // 013：计数已收编进 biz_err 构造内（此处不重复自增，防双计）。
+    crate::resp::biz_err(msg)
 }
 
 /// 013：业务失败计数（HTTP 200 + code=1 信封语义的业务错误在 /metrics 以
 /// `cmx_flow_business_errors_total` 暴露——补请求遥测只有 HTTP 状态码的盲区）。
+/// 2026-09-03 R2 起为**全站口径**：所有业务错误经 `resp::biz_err` 构造时自增。
 pub static BUSINESS_ERRORS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// 实例分页查询参数（技术债 016：GET /instances 全表 100 条无过滤——新增合规端点
@@ -324,9 +324,11 @@ pub async fn prometheus_metrics() -> String {
     let mut g = |name: &str, help: &str, val: u64| {
         out.push_str(&format!("# HELP {name} {help}\n# TYPE {name} counter\n{name} {val}\n"));
     };
-    // O-07：口径如实缩小——本计数仅覆盖 ops 查询端点（3 端点 6 类查询错误）；
-    // 全服务信封级计数下沉随 013 另行（勿当全站业务失败率告警）。
-    g("cmx_flow_business_errors_total", "ops 查询端点业务失败数（HTTP 200 + code=1 信封，非全站口径）", BUSINESS_ERRORS.load(Ordering::Relaxed));
+    // 013 R2：口径已扩全站——业务错误统一经 resp::biz_err 构造（engine_err/def_err/msg_err
+    // 映射与全部散点收编）。⚠️ 口径如实披露：engine_err/def_err 的兜底映射把引擎/持久化
+    // **技术错误**也计入本指标（DB 抖动会推高计数）——告警时应结合 5xx 与 DB 侧指标判别，
+    // 勿单指标当「纯业务失败率」。
+    g("cmx_flow_business_errors_total", "全站业务失败数（HTTP 200 + code=1 信封；含 engine_err/def_err 技术错误兜底映射，非纯业务口径）", BUSINESS_ERRORS.load(Ordering::Relaxed));
     g("cmx_flow_outbox_insert_errors_total", "事件投递行入队失败次数", crate::event_outbox::OUTBOX_INSERT_ERRORS.load(Ordering::Relaxed));
     g("cmx_flow_emit_no_match_total", "事件零订阅命中次数（活跃订阅者存在但无规则命中）", crate::event_outbox::EMIT_NO_MATCH.load(Ordering::Relaxed));
     g("cmx_flow_emit_null_defkey_total", "事件缺 definitionKey 次数", crate::event_outbox::EMIT_NULL_DEFKEY.load(Ordering::Relaxed));
