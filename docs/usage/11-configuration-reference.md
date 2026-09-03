@@ -155,6 +155,7 @@ key/频道统一 `cmx:flow:` 前缀：失效频道 `cmx:flow:cache:invalidate`�
 | toml 键 | 默认 | 说明 |
 |----------|------|------|
 | `flow.def_cache_ttl_secs` | Redis 启用=30 / 未启用=0 | 定义/决策**指纹轮询兜底**周期（秒，正确性保障，独立于 Redis）。**显式配置优先**——置 0 关闭；无 Redis 纯轮询模式（多副本不推荐）可显式设小值 |
+| `flow.incident_auto_retry_secs` | 0（关） | incident 自动重试轮询周期（秒）。启用后多副本经 `cmx_flow_incident` 租约列抢占（R4.5：同实例同时只一个副本 retry；手动 retry-incident 不参与抢占），详见 [09 §9.10b](09-operations-and-admin.md) |
 
 ## 11.5 跨服务联动约定
 

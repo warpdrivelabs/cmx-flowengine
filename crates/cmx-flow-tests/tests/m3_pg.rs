@@ -33,30 +33,42 @@ const MAJORITY_BPMN: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
   </process>
 </definitions>"#;
 
+/// 数据源注册收敛（R4.5 顺带修复存量基建缺陷）：并行用例各自 register 同一 db_id 会把
+/// 对方正使用的连接池**替换**（registry.insert 直接覆盖 → 旧池 drop → 在用连接全部
+/// "connection closed"）——进程内只注册一次（event_store_pg 的 SCHEMA_READY 同款先例）。
+static DB_READY: tokio::sync::OnceCell<String> = tokio::sync::OnceCell::const_new();
+
 async fn setup_db() -> Option<String> {
     let url = std::env::var("TEST_PG_URL").ok()?;
-    let db_id = "cmx_flow_m3_test".to_string();
-    let manager = get_default_pg_db_manager();
-    let cfg = DbConfig {
-        db_type: DbType::Postgres,
-        db_url: url,
-        db_id: db_id.clone(),
-        db_name: None,
-        db_schema: Some("public".to_string()),
-        default: true,
-        pool_config: Default::default(),
-        health_check_interval: 60,
-        health_check_timeout: 5,
-        domain_code: None,
-        application_code: None,
-        module_code: None,
-        source_type: Some("default".to_string()),
-    };
-    manager
-        .register_data_source(cfg)
-        .await
-        .expect("注册数据源失败");
-    Some(db_id)
+    Some(
+        DB_READY
+            .get_or_init(|| async {
+                let db_id = "cmx_flow_m3_test".to_string();
+                let manager = get_default_pg_db_manager();
+                let cfg = DbConfig {
+                    db_type: DbType::Postgres,
+                    db_url: url,
+                    db_id: db_id.clone(),
+                    db_name: None,
+                    db_schema: Some("public".to_string()),
+                    default: true,
+                    pool_config: Default::default(),
+                    health_check_interval: 60,
+                    health_check_timeout: 5,
+                    domain_code: None,
+                    application_code: None,
+                    module_code: None,
+                    source_type: Some("default".to_string()),
+                };
+                manager
+                    .register_data_source(cfg)
+                    .await
+                    .expect("注册数据源失败");
+                db_id
+            })
+            .await
+            .clone(),
+    )
 }
 
 async fn cleanup(db_id: &str, instance_id: &str) {
@@ -72,9 +84,14 @@ async fn cleanup(db_id: &str, instance_id: &str) {
     }
 }
 
+/// 同库串行：两用例并行写同库会互相干扰（连接竞争 / hi 行计数飘移），
+/// 全局锁串行（event_store_pg 的 TEST_LOCK 同款先例）。
+static TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 #[tokio::test]
 #[ignore = "需要本地 PostgreSQL，通过 TEST_PG_URL 提供"]
 async fn pg_countersign_persists_and_recovers_after_restart() {
+    let _guard = TEST_LOCK.lock().await;
     let Some(db_id) = setup_db().await else {
         eprintln!("跳过：未设置 TEST_PG_URL");
         return;
@@ -177,6 +194,7 @@ async fn pg_countersign_persists_and_recovers_after_restart() {
 #[tokio::test]
 #[ignore = "需要本地 PostgreSQL，通过 TEST_PG_URL 提供"]
 async fn pg_cancel_archives_to_history() {
+    let _guard = TEST_LOCK.lock().await;
     let Some(db_id) = setup_db().await else {
         eprintln!("跳过：未设置 TEST_PG_URL");
         return;

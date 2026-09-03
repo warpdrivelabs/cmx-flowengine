@@ -2221,6 +2221,10 @@ pub async fn correlate_message(
 }
 
 /// POST /instances/retry-incident —— 重试 incident（H2）：把实例内所有异常挂起(Incident)令牌重新激活重跑。
+///
+/// **不参与多副本租约抢占**（R4.5 声明）：抢占只约束 auto-retry poller 的跨副本并发
+/// （防 delegate 副作用被多副本重复执行）；手动重试是人工语义、天然低频，走 store 层
+/// CAS 兜并发（冲突 409），且可能带着修好的绑定/变量——优先于自动重试合理。
 pub async fn retry_incident(
     Json(req): Json<RetryIncidentReq>,
 ) -> Result<Json<ApiResp<Value>>> {

@@ -307,4 +307,10 @@ pub const DDL_STATEMENTS: &[&str] = &[
     // store.rs ensure_schema 尾部 backfill_instance_def_version。
     "ALTER TABLE cmx_flow_instance ADD COLUMN IF NOT EXISTS definition_version INTEGER",
     "ALTER TABLE cmx_flow_hi_instance ADD COLUMN IF NOT EXISTS definition_version INTEGER",
+    // —— 技术债 008④ / R4.5：incident 自动重试多副本抢占租约列 ——
+    // 条件 UPDATE 抢占（OPEN 且无有效租约才可锁）；locked_by = 节点标识（hostname-pid），
+    // lock_expires_at = 租约到期（60s，节点崩溃防死锁）。手动 retry-incident 不参与抢占
+    // （人工语义优先），本租约只约束 auto-retry poller 的跨副本并发。
+    "ALTER TABLE cmx_flow_incident ADD COLUMN IF NOT EXISTS locked_by VARCHAR(128)",
+    "ALTER TABLE cmx_flow_incident ADD COLUMN IF NOT EXISTS lock_expires_at TIMESTAMPTZ",
 ];

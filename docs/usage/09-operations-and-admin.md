@@ -221,6 +221,25 @@ increase(cmx_flow_outbox_insert_errors_total[5m]) > 10
 注意：计数器为**进程内 AtomicU64**——多副本部署时各副本独立计数，Prometheus 侧按
 instance 求和聚合（R4 多副本专项前的现状口径）。
 
+**多副本聚合姿势**（R4.5 定稿，2026-09-03）——指标分两类，聚合方式不同：
+
+| 类别 | 指标 | Prometheus 聚合 |
+|------|------|----------------|
+| **counter**（进程内累计，各副本独立计数） | `*_total` 全系 | **按 instance 求和**：`sum(rate(cmx_flow_business_errors_total[5m]))` |
+| **gauge**（全库存量快照，各副本查同一 DB 值相同） | `instances_running` / `incidents_open` / `deadletter_jobs` / `delivery_*` | **不可求和**（求和按副本数翻倍虚高）——取 `max by (job)`（任一副本即可，DB 瞬时差异下 max 最稳） |
+
+```promql
+# gauge 示例：集群 OPEN incident 总量（不是各副本之和——每副本报的都是全库值）
+max(cmx_flow_incidents_open)
+```
+
+**incident 自动重试多副本抢占**（R4.5，技术债 008④）：`[flow] incident_auto_retry_secs`
+启用自动重试后，多副本部署下每实例重试前经 `cmx_flow_incident.locked_by/lock_expires_at`
+条件 UPDATE 抢租约（60s）——同一实例同时只有一个副本在 retry（否则 delegate 外部副作用会被
+重复执行）；CAS 冲突（另一操作在推进）保留租约到过期，真实失败立即释放；节点崩溃后租约自然
+过期可重抢。手动 `POST /instances/retry-incident` **不参与抢占**（人工语义优先，并发由 store
+层 CAS 409 兜底）。
+
 ## 9.11 崩溃恢复
 
 「等待态即提交点」保证崩溃安全：

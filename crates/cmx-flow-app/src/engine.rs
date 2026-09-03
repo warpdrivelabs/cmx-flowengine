@@ -897,6 +897,10 @@ pub async fn spawn_delivery_retention() -> crate::resp::Result<()> {
 /// `[flow] incident_auto_retry_secs` 间隔轮询 OPEN incident（秒；默认 0 = 关闭——自动重试
 /// 对未修复的外部依赖是无效重试，默认交人工 `POST /instances/{id}/retry-incident`）。
 /// 每轮最多重试 20 个实例；重试仍失败则令牌再落 Incident（台账 retries 累加，下轮再试）。
+///
+/// **多副本抢占**（R4.5，技术债 008④）：每实例重试前经 [`try_acquire_incident`] 条件 UPDATE
+/// 抢租约（同一实例同时只有一个副本在 retry——否则 delegate 外部副作用会被多副本重复执行）；
+/// 手动 `POST /instances/retry-incident` **不参与抢占**（人工语义优先，且手动场景天然低频）。
 pub async fn spawn_incident_retry() -> crate::resp::Result<()> {
     let interval_secs = cmx_utils::ConfigManager::try_global()
         .and_then(|cm| cm.get_string("flow.incident_auto_retry_secs").ok())
@@ -906,7 +910,7 @@ pub async fn spawn_incident_retry() -> crate::resp::Result<()> {
         return Ok(());
     }
     let _ = flow_for_tenant(DEFAULT_TENANT).await?;
-    tracing::info!("✅ incident 自动重试已启动（间隔 {interval_secs}s，每轮至多 20 实例）");
+    tracing::info!("✅ incident 自动重试已启动（间隔 {interval_secs}s，每轮至多 20 实例，多副本租约抢占）");
     tokio::spawn(async move {
         let mut ticker = tokio::time::interval(std::time::Duration::from_secs(interval_secs.max(5)));
         loop {
@@ -944,18 +948,94 @@ pub async fn spawn_incident_retry() -> crate::resp::Result<()> {
                         }
                     })
                     .collect();
+                let node = crate::def_invalidate::node_id().to_string();
                 for iid in ids {
+                    if !try_acquire_incident(&db_id, &iid, &node).await {
+                        tracing::debug!(tenant = %rt.tenant, instance = %iid, "incident 重试租约被其它副本持有，本轮跳过");
+                        continue;
+                    }
                     // retry 仍失败 → 令牌落 Incident（台账累加）；CAS 冲突（另一副本在推进）
                     // 视为本轮放弃。两者都不向 poller 传错。
                     match rt.engine.retry_incident(&iid, cmx_flow_model::Variables::new()).await {
-                        Ok(_) => tracing::info!(tenant = %rt.tenant, instance = %iid, "🔁 incident 自动重试已触发"),
-                        Err(e) => tracing::debug!(tenant = %rt.tenant, instance = %iid, error = %e, "incident 自动重试未成功（仍 OPEN，下轮再试）"),
+                        Ok(_) => {
+                            tracing::info!(tenant = %rt.tenant, instance = %iid, "🔁 incident 自动重试已触发");
+                            release_incident_lease(&db_id, &iid, &node, false).await;
+                        }
+                        Err(e) => {
+                            // 分级释放：CAS Conflict（瞬态——另一操作正在推进）保留租约到过期，
+                            // 防下轮立刻重抢造成写放大；真实失败立即释放（下轮可重试）。
+                            let keep = incident_retry_keep_lease(&e);
+                            tracing::debug!(tenant = %rt.tenant, instance = %iid, keep_lease = keep, error = ?e, "incident 自动重试未成功（仍 OPEN，下轮再试）");
+                            release_incident_lease(&db_id, &iid, &node, keep).await;
+                        }
                     }
                 }
             }
         }
     });
     Ok(())
+}
+
+// —— R4.5：incident 自动重试多副本租约（技术债 008④）——
+
+/// 租约时长（秒）：retry 期间实例的 incident 行被本节点独占；节点崩溃后租约自然过期可重抢。
+const INCIDENT_LEASE_SECS: i64 = 60;
+
+/// 条件 UPDATE 抢占某实例的 incident 重试租约（实例粒度——该实例全部 OPEN 行一起锁）。
+///
+/// 抢占条件：state=OPEN 且（无租约 / 本节点重入 / 租约已过期）。返回 false = 被其它副本
+/// 持有（本轮跳过）。SQL 失败按未抢到处理（warn——下轮重试，不阻塞 poller）。
+/// pub 供 PG 门控测试直调。
+pub async fn try_acquire_incident(db_id: &str, instance_id: &str, node: &str) -> bool {
+    use cmx_database_pg::{SqlParams, execute_sql_with_params};
+    use cmx_core::model::cell::DataValue;
+    let sql = "UPDATE cmx_flow_incident SET locked_by = $1, \
+               lock_expires_at = now() + make_interval(secs => $2::int) \
+               WHERE instance_id = $3 AND state = 'OPEN' \
+               AND (locked_by IS NULL OR locked_by = $1 OR lock_expires_at < now())";
+    let params = SqlParams::DataValues(vec![
+        DataValue::String(node.to_string()),
+        DataValue::Int(INCIDENT_LEASE_SECS),
+        DataValue::String(instance_id.to_string()),
+    ]);
+    match execute_sql_with_params(db_id, None, sql, params).await {
+        Ok(n) => n > 0,
+        Err(e) => {
+            tracing::warn!(instance = %instance_id, error = %e, "incident 租约抢占 SQL 失败（按未抢到处理）");
+            false
+        }
+    }
+}
+
+/// 释放租约（分级）：`keep = true` **保留租约到过期**（CAS Conflict——另一操作正在推进该
+/// 实例，立即释放会让下轮 poller 重抢造成写放大）；`keep = false` 立即释放（成功/真实失败，
+/// 下轮可重试）。只清自己持有的行（locked_by = 本节点），不动他节点租约。
+/// pub 供 PG 门控测试直调。
+pub async fn release_incident_lease(db_id: &str, instance_id: &str, node: &str, keep: bool) {
+    if keep {
+        return; // 保留租约：什么都不做，等 lock_expires_at 自然过期。
+    }
+    use cmx_database_pg::{SqlParams, execute_sql_with_params};
+    use cmx_core::model::cell::DataValue;
+    let sql = "UPDATE cmx_flow_incident SET locked_by = NULL, lock_expires_at = NULL \
+               WHERE instance_id = $1 AND locked_by = $2";
+    let params = SqlParams::DataValues(vec![
+        DataValue::String(instance_id.to_string()),
+        DataValue::String(node.to_string()),
+    ]);
+    if let Err(e) = execute_sql_with_params(db_id, None, sql, params).await {
+        tracing::warn!(instance = %instance_id, error = %e, "incident 租约释放失败（残留至租约过期）");
+    }
+}
+
+/// 分级决策（纯 fn，测试直调）：重试错误是否为「瞬态并发冲突」（→ 保留租约）。
+/// CAS Conflict（`Error::Store(StoreError::Conflict)`，另一副本/操作在推进）= true；
+/// 其余（真实失败：delegate 错、解析错、DB 错）= false（立即释放）。
+pub fn incident_retry_keep_lease(err: &cmx_flow_engine::Error) -> bool {
+    matches!(
+        err,
+        cmx_flow_engine::Error::Store(cmx_flow_model::StoreError::Conflict(_))
+    )
 }
 
 /// serviceTask delegate：按金额算风险等级写回变量（从 demo 移植）。

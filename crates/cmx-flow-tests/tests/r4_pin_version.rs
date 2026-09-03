@@ -220,25 +220,38 @@ mod pg {
 
     pub const DB_ID: &str = "cmx_flow_r4_pin_test";
 
+    /// 同库串行：5 个 PG 用例共用 setup/cleanup 与同库表，并行互相踩踏
+    /// （A 的 cleanup 删 B 在用的行 / 池替换致 connection closed）——
+    /// 进程内串行（event_store_pg TEST_LOCK 同款先例）。
+    pub static TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+    /// 数据源注册收敛：并行用例各自 register 同一 db_id 会替换对方在用的池
+    /// （registry.insert 直接覆盖 → 旧池 drop → connection closed）。
+    static DB_READY: tokio::sync::OnceCell<()> = tokio::sync::OnceCell::const_new();
+
     pub async fn setup() -> Option<String> {
         let url = std::env::var("TEST_PG_URL").ok()?;
-        let manager = get_default_pg_db_manager();
-        let cfg = DbConfig {
-            db_type: DbType::Postgres,
-            db_url: url,
-            db_id: DB_ID.to_string(),
-            db_name: None,
-            db_schema: Some("public".to_string()),
-            default: true,
-            pool_config: Default::default(),
-            health_check_interval: 60,
-            health_check_timeout: 5,
-            domain_code: None,
-            application_code: None,
-            module_code: None,
-            source_type: Some("default".to_string()),
-        };
-        manager.register_data_source(cfg).await.expect("注册数据源失败");
+        DB_READY
+            .get_or_init(|| async {
+                let manager = get_default_pg_db_manager();
+                let cfg = DbConfig {
+                    db_type: DbType::Postgres,
+                    db_url: url,
+                    db_id: DB_ID.to_string(),
+                    db_name: None,
+                    db_schema: Some("public".to_string()),
+                    default: true,
+                    pool_config: Default::default(),
+                    health_check_interval: 60,
+                    health_check_timeout: 5,
+                    domain_code: None,
+                    application_code: None,
+                    module_code: None,
+                    source_type: Some("default".to_string()),
+                };
+                manager.register_data_source(cfg).await.expect("注册数据源失败");
+            })
+            .await;
         Some(DB_ID.to_string())
     }
 
@@ -358,6 +371,7 @@ mod pg {
 #[tokio::test]
 #[ignore]
 async fn pg_pin_survives_new_publish() {
+    let _g = pg::TEST_LOCK.lock().await;
     let Some(db) = pg::setup().await else { return };
     pg::cleanup(&["r4_pin_flow"]).await;
     let (engine, svc) = pg::build(&db).await;
@@ -471,6 +485,7 @@ async fn query_hi_version(db: &str, instance_id: &str) -> Option<i64> {
 #[tokio::test]
 #[ignore]
 async fn pg_migration_switches_pin() {
+    let _g = pg::TEST_LOCK.lock().await;
     let Some(db) = pg::setup().await else { return };
     pg::cleanup(&["r4_mig_dst"]).await;
     let (engine, svc) = pg::build(&db).await;
@@ -545,6 +560,7 @@ async fn pg_migration_switches_pin() {
 #[tokio::test]
 #[ignore]
 async fn pg_subflow_pins_own_active() {
+    let _g = pg::TEST_LOCK.lock().await;
     let Some(db) = pg::setup().await else { return };
     pg::cleanup(&["r4_sub_parent", "r4_sub_child"]).await;
     let (engine, svc) = pg::build(&db).await;
@@ -656,6 +672,7 @@ async fn pg_backfill_is_idempotent_and_orphan_safe() {
     use cmx_core::model::cell::DataValue;
     use cmx_database_pg::{SqlParams, execute_sql_with_params, query_sql_with_params};
 
+    let _g = pg::TEST_LOCK.lock().await;
     let Some(db) = pg::setup().await else { return };
     pg::cleanup(&["r4_backfill"]).await;
     let (engine, svc) = pg::build(&db).await;
@@ -740,6 +757,7 @@ async fn pg_cas_keeps_pin_version() {
     use cmx_database_pg::{SqlParams, execute_sql_with_params};
     use cmx_flow_engine::RuntimeStore;
 
+    let _g = pg::TEST_LOCK.lock().await;
     let Some(db) = pg::setup().await else { return };
     pg::cleanup(&["r4_cas_pin"]).await;
     let (engine, svc) = pg::build(&db).await;
