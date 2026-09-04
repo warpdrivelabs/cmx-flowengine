@@ -194,9 +194,15 @@ fn msg_err(msg: String) -> FlowError {
 /// 持有者可代他人查询/操作（运维台场景）；用户身份越权判定统一豁免。
 pub const FLOW_ADMIN_ROLE: &str = "flow-admin";
 
-/// 是否持有流程运维角色。
+/// 平台管理员角色：门户超管（admin）持有的角色，视同流程运维（平台管理员
+/// 可发布/干预流程是运维共识，不再额外分配 flow-admin）。
+pub const PLATFORM_ADMIN_ROLE: &str = "admin";
+
+/// 是否持有流程运维角色（`flow-admin` 或平台 `admin` 任一即可）。
 pub fn is_flow_admin() -> bool {
-    crate::tenant::current_roles().iter().any(|r| r == FLOW_ADMIN_ROLE)
+    crate::tenant::current_roles()
+        .iter()
+        .any(|r| r == FLOW_ADMIN_ROLE || r == PLATFORM_ADMIN_ROLE)
 }
 
 /// 委托令牌 fail-close（004/003-3）：请求带了 `X-Delegated-User-Token` 但验签失败时，
@@ -555,6 +561,36 @@ pub async fn validate_definition(
 }
 
 
+/// 宽容解析可选 i32：JSON 数字直收；整数字符串 parse（浏览器 select/输入框 value 恒为
+/// 字符串，历史页面已按 `version: "3"` 传参——契约层统一收编，新调用方不再 422）。
+/// null/空串 → None；其余形态报反序列化错。
+fn de_opt_i32_flexible<'de, D>(de: D) -> std::result::Result<Option<i32>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let raw = Option::<serde_json::Value>::deserialize(de)?;
+    match raw {
+        None | Some(serde_json::Value::Null) => Ok(None),
+        Some(serde_json::Value::Number(n)) => n
+            .as_i64()
+            .and_then(|v| i32::try_from(v).ok())
+            .map(Some)
+            .ok_or_else(|| serde::de::Error::custom("必须是 32 位整数")),
+        Some(serde_json::Value::String(s)) => {
+            let t = s.trim();
+            if t.is_empty() {
+                return Ok(None);
+            }
+            t.parse::<i32>()
+                .map(Some)
+                .map_err(|_| serde::de::Error::custom(format!("非法整数: {s:?}")))
+        }
+        Some(other) => Err(serde::de::Error::custom(format!(
+            "必须是整数或整数字符串，收到: {other}"
+        ))),
+    }
+}
+
 /// 可选 ?version=N：取指定历史版本的 XML（版本切换用），不传则取当前草稿。
 /// 定义详情请求：key 定位 + 可选历史版本（缺省看草稿/当前生效）。
 #[derive(Deserialize)]
@@ -562,9 +598,50 @@ pub async fn validate_definition(
 pub struct DefinitionDetailReq {
     /// 流程定义 key。
     key: String,
-    /// 看指定历史版本（缺省 = 草稿）。
-    #[serde(default)]
+    /// 看指定历史版本（缺省 = 草稿；数字/整数字符串均可，浏览器下拉框值是字符串）。
+    #[serde(default, deserialize_with = "de_opt_i32_flexible")]
     version: Option<i32>,
+}
+
+#[cfg(test)]
+mod version_de_tests {
+    use super::*;
+
+    fn parse(v: serde_json::Value) -> std::result::Result<Option<i32>, String> {
+        serde_json::from_value::<DefinitionDetailReq>(v)
+            .map(|r| r.version)
+            .map_err(|e| e.to_string())
+    }
+
+    #[test]
+    fn version_accepts_number_and_digit_string() {
+        assert_eq!(parse(serde_json::json!({"key": "k"})).unwrap(), None);
+        assert_eq!(
+            parse(serde_json::json!({"key": "k", "version": 3})).unwrap(),
+            Some(3)
+        );
+        // 用户报障案例：浏览器下拉框 value 字符串直传。
+        assert_eq!(
+            parse(serde_json::json!({"key": "k", "version": "3"})).unwrap(),
+            Some(3)
+        );
+        assert_eq!(
+            parse(serde_json::json!({"key": "k", "version": null})).unwrap(),
+            None
+        );
+        assert_eq!(parse(serde_json::json!({"key": "k", "version": ""})).unwrap(), None);
+        assert_eq!(
+            parse(serde_json::json!({"key": "k", "version": " 7 "})).unwrap(),
+            Some(7)
+        );
+    }
+
+    #[test]
+    fn version_rejects_non_integer() {
+        assert!(parse(serde_json::json!({"key": "k", "version": "abc"})).is_err());
+        assert!(parse(serde_json::json!({"key": "k", "version": true})).is_err());
+        assert!(parse(serde_json::json!({"key": "k", "version": 3.5})).is_err());
+    }
 }
 
 /// POST /definitions/detail —— 取定义详情（含 BPMN XML 与版本序列）。
