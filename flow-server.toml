@@ -56,3 +56,10 @@ api_keys = "cmx_sk_dev_A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6:default"
 [assets]
 ui_native_dir = "../cmx-container/assets/flow/web/ui-native"
 ui_html_dir = "../cmx-container/assets/flow/web/ui-html"
+
+# —— R4.2 多副本缓存：flow 专用 db15（14 已被 auth session 占用；portal 用 13）——
+# 通用 [redis] 段，键全集见 cmx-container/config/CONFIG_MANUAL.md §Redis。
+# init 失败即终止启动（fail-fast，不重试不降级）——配了 Redis 即强需求；
+# 该环境无 Redis 时删除本段即回单副本模式。
+[redis]
+url = "redis://127.0.0.1:6379/15"

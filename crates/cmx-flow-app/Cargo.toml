@@ -36,8 +36,11 @@ cmx-form = { workspace = true }
 cmx-engine-kit = { workspace = true }
 # infra（跨 workspace path 进 cmx-container）
 cmx-database-pg = { workspace = true }
-# R4.2：Redis 失效广播/轮询兜底（GlobalCacheManager/GlobalSubscriberManager）
+# R4.2：Redis 失效广播/轮询兜底（GlobalCacheManager/GlobalSubscriberManager/publish）
 cmx-buffer = { workspace = true }
+# 通用 Redis 接入（init_cache：唯一 RedisClient → GlobalCacheManager/GlobalLockManager 共享）；
+# redis feature 仅拉 cmx-buffer（已在编译图，零新增 crate）。复刻版收编，见 def_invalidate.rs。
+cmx-service-base = { workspace = true, features = ["redis"] }
 cmx-core = { workspace = true }
 # 配置中台（ConfigManager）：页面资产目录 assets_ui_* / [auth] 段直读（toml ← env 合并）
 cmx-utils = { workspace = true }

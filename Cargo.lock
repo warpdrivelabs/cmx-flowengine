@@ -767,6 +767,7 @@ dependencies = [
  "cmx-flow-model",
  "cmx-flow-store-pg",
  "cmx-form",
+ "cmx-service-base",
  "cmx-utils",
  "cmx-web-monitor",
  "jsonwebtoken",
@@ -1002,6 +1003,7 @@ name = "cmx-service-base"
 version = "0.1.12"
 dependencies = [
  "anyhow",
+ "cmx-buffer",
  "cmx-core",
  "cmx-database-pg",
  "cmx-registry-config",

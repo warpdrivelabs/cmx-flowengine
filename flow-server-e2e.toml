@@ -39,3 +39,10 @@ rules = { url = "http://127.0.0.1:8094", discovery = "cmx-rulesengine" }
 
 [flow]
 db_id = "fico-db"
+
+# —— R4.2 多副本缓存：flow 专用 db15（14 已被 auth session 占用；portal 用 13）——
+# 通用 [redis] 段，键全集见 cmx-container/config/CONFIG_MANUAL.md §Redis。
+# init 失败即终止启动（fail-fast，不重试不降级）——配了 Redis 即强需求；
+# 该环境无 Redis 时删除本段即回单副本模式。
+[redis]
+url = "redis://192.168.157.46:6379/15"

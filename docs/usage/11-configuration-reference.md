@@ -138,13 +138,12 @@ claim 宽容解析：`sub`→用户；租户 claim 缺省 `default`；角色接�
 
 ### 11.4.5 `[redis]` — 多副本缓存（R4.2，2026-09-03 技术债 008）
 
-**段缺省 = 单副本模式**（零行为变化：进程内发布即时生效，无跨节点失效广播）。**多副本部署必须配置**——定义/决策发布后经 pubsub 即时失效 + 指纹轮询兜底跨节点收敛；初始化**有界重试**（穷尽终止启动——配了就是想要多副本，静默降级会造成正确性错觉）。
+**段缺省 = 单副本模式**（零行为变化：进程内发布即时生效，无跨节点失效广播）。**多副本部署必须配置**——定义/决策发布后经 pubsub 即时失效 + 指纹轮询兜底跨节点收敛；init **失败即终止启动**（fail-fast，无重试不降级——配了就是想要多副本，静默单副本会造成正确性错觉）。
 
 | toml 键（`redis.*`） | 必要性 | 默认 | 说明 |
 |----------|--------|------|------|
 | `url` | 段内必须 | — | `redis://host:port/db`（flow 建议**独立 db**——dev 用 db15；db13 portal、db14 auth session 已占） |
-| `mode` / `cluster_urls` | 可选 | standalone | 集群模式见平台 `CONFIG_MANUAL.md` §Redis |
-| `retry_secs` / `max_retries` | 可选 | 5 / 12 | init 失败重试节奏（默认 ≈1 分钟后放弃启动；测试可调小） |
+| 其余通用键 | 可选 | 见手册 | `mode`/`cluster_urls`/`heartbeat_interval`/`connection_timeout`/`operation_timeout`/`key_prefix`/`subscribe_channels`/`subscribe_patterns`——**通用 `[redis]` 段，键全集以平台 `CONFIG_MANUAL.md` §Redis 为准**（本服务只读不另造键） |
 
 key/频道统一 `cmx:flow:` 前缀：失效频道 `cmx:flow:cache:invalidate`（R4.2，载荷含 `tenant`/`src`——db-per-tenant 定位 + 跳过自身）、SSE 事件桥频道 `cmx:flow:sse`（R4.3）、协同频道 pattern `cmx:flow:collab:*`（R4.4，per-草稿 `cmx:flow:collab:{tenant}:{defKey}`，载荷含 `src` 防回环）。协同状态外置 key（R4.4）：`cmx:flow:collab:seq:{tenant}:{defKey}`（op 单调 seq，Redis INCR，持久）与 `cmx:flow:collab:presence:{tenant}:{defKey}`（在线会话 HASH，桶 EXPIRE 60s + 读侧过滤）——**注意** buffer 层 key 自动加 `cmx:` 前缀（模块内写 `flow:collab:...`，实际落库即上述全名）。字段全集见平台 `CONFIG_MANUAL.md`（`[redis]` 段为平台通用段，flow 语义如上）。
 

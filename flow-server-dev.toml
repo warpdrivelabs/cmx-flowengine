@@ -83,8 +83,10 @@ mdm = { url = "http://127.0.0.1:8095", discovery = "cmx-mdm-server" }
 [flow]
 db_id = "fico-db"
 
-# R4.2 多副本缓存：flow 专用 db15（14 已被 auth session 占用；portal 用 13）。
+# —— R4.2 多副本缓存：flow 专用 db15（14 已被 auth session 占用；portal 用 13）——
+# 通用 [redis] 段，键全集见 cmx-container/config/CONFIG_MANUAL.md §Redis
+# （url/mode/cluster_urls/heartbeat_interval/connection_timeout/operation_timeout/
+#  key_prefix/subscribe_channels/subscribe_patterns）。
+# init 失败即终止启动（fail-fast，不重试不降级）——配了 Redis 即强需求。
 [redis]
 url = "redis://192.168.1.14:6379/15"
-retry_secs = 5
-max_retries = 12

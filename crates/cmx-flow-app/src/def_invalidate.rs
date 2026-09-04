@@ -12,8 +12,8 @@
 //! - **L3 重启全量装载**：build_for 既有行为。
 //!
 //! 模式开关（方案 D1）：`[redis]` 段未配置 → 单副本模式（不初始化、不订阅、不发布）；
-//! 已配置 → 多副本模式，init **有界重试**（`redis.retry_secs`/`redis.max_retries`，默认 5s×12
-//! ≈ 1 分钟；重试穷尽退出启动——配了就是想要多副本，静默降级会造成正确性错觉）。
+//! 已配置 → 多副本模式，init **失败即终止启动**（配了就是想要多副本，不重试不降级——
+//! 静默单副本会造成正确性错觉，Redis 不可达时服务起不来才是对的）。
 //! 轮询 `flow.def_cache_ttl_secs`：**显式配置优先**（允许无 Redis 纯轮询模式）；未配置时
 //! Redis 启用 = 30s / 未启用 = 0（关，单副本零行为变化）。
 
@@ -307,30 +307,17 @@ fn flow_db_of(rt: &Arc<FlowRuntime>) -> String {
 /// 初始化 flow 侧 Redis 缓存 + 订阅 + 轮询兜底。
 ///
 /// `[redis]` 未配置 → 单副本模式：跳过缓存初始化与订阅，仅按 `flow.def_cache_ttl_secs`
-/// 决定是否起轮询（显式配置 > 0 时仍可纯轮询兜底）。已配置 → init_cache **有界重试**
-/// （`redis.retry_secs` 默认 5 / `redis.max_retries` 默认 12，穷尽返回 Err 终止启动）。
+/// 决定是否起轮询（显式配置 > 0 时仍可纯轮询兜底）。已配置 → 通用
+/// `cmx_service_base::init_cache`，**失败即返回 Err 终止启动**（fail-fast，无重试）。
 pub async fn init_flow_cache() -> Result<(), String> {
     let cfg = read_redis_config();
     if let Some(cfg) = cfg {
-        let retry_secs = read_u64("redis.retry_secs", 5).max(1);
-        let max_retries = read_u64("redis.max_retries", 12);
-        let mut attempt = 0u64;
-        loop {
-            attempt += 1;
-            match cmx_service_base_cache_init(&cfg).await {
-                Ok(()) => break,
-                Err(e) => {
-                    if attempt > max_retries {
-                        return Err(format!(
-                            "Redis 初始化失败（已重试 {max_retries}×{retry_secs}s）: {e}——\
-                             已配置 [redis] 即要求多副本能力，请检查 Redis 可达性或移除该配置段"
-                        ));
-                    }
-                    tracing::warn!(attempt, max_retries, error = %e, "Redis 初始化失败，稍后重试");
-                    tokio::time::sleep(std::time::Duration::from_secs(retry_secs)).await;
-                }
-            }
-        }
+        cmx_service_base::init_cache(cfg.clone())
+            .await
+            .map_err(|e| format!(
+                "Redis 初始化失败: {e}——已配置 [redis] 即要求多副本能力，\
+                 Redis 不可达时服务拒绝启动，请检查 Redis 或移除该配置段"
+            ))?;
         cmx_buffer::GlobalSubscriberManager::initialize()
             .await
             .map_err(|e| format!("Redis 订阅管理器初始化失败: {e}"))?;
@@ -351,24 +338,6 @@ pub async fn init_flow_cache() -> Result<(), String> {
 fn read_redis_config() -> Option<cmx_buffer::RedisConfig> {
     let cm = cmx_utils::ConfigManager::try_global()?;
     cm.get_as::<cmx_buffer::RedisConfig>("redis").ok()
-}
-
-fn read_u64(key: &str, default: u64) -> u64 {
-    cmx_utils::ConfigManager::try_global()
-        .and_then(|cm| cm.get_string(key).ok())
-        .and_then(|v| v.trim().parse::<u64>().ok())
-        .unwrap_or(default)
-}
-
-/// cmx_service_base::init_cache 的间接层——flow-app 不直接依赖 cmx-service-base，
-/// 经全局缓存管理器等价初始化（同一 RedisClient 喂 Cache/Subscriber 两个全局单例）。
-async fn cmx_service_base_cache_init(cfg: &cmx_buffer::RedisConfig) -> Result<(), String> {
-    let client = cmx_buffer::RedisClient::new(cfg.clone())
-        .await
-        .map_err(|e| e.to_string())?;
-    cmx_buffer::GlobalCacheManager::initialize_with_client(client.clone())
-        .map_err(|e| e.to_string())?;
-    Ok(())
 }
 
 /// 订阅失效频道（回调内 spawn 异步处理，不阻塞 pubsub 分发线程）。
