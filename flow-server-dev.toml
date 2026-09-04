@@ -70,6 +70,8 @@ retry_max = 1
 
 [service_rpc.services]
 mdm = { url = "http://127.0.0.1:8095", discovery = "cmx-mdm-server" }
+# E2E 端到端验证用本地接收器（/tmp/wh-recv.py，:19999）；不上生产
+#e2e-recv = { url = "http://127.0.0.1:19999", discovery = "local-e2e" }
 # 规则引擎决策集成（方案 A · 默认关闭）：serviceTask delegate="rules:<decisionKey>" 外包给 cmx-rulesengine。
 # 启用：设 FLOW_RULES_MODE=http + FLOW_RULES_DECISIONS=key1,key2（可调用的决策键 allowlist），
 #       并解开下行服务目录项（FLOW_RULES_SERVICE 缺省 "rules"）。
@@ -80,3 +82,9 @@ mdm = { url = "http://127.0.0.1:8095", discovery = "cmx-mdm-server" }
 # 须与 [[databases]] 中 cmx_flow_* 表所在库的 db_id 一致。
 [flow]
 db_id = "fico-db"
+
+# R4.2 多副本缓存：flow 专用 db15（14 已被 auth session 占用；portal 用 13）。
+[redis]
+url = "redis://192.168.1.14:6379/15"
+retry_secs = 5
+max_retries = 12
