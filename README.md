@@ -4,23 +4,44 @@
 
 > 完整架构方案见 [`docs/standalone-microservice-design.html`](docs/standalone-microservice-design.html)（v2：身份/组织/表单外部化 + 一芯三壳 + headless 契约 + S0–S6 路线）。
 
-## 现状：S0（迁移骨架 + 能跑）
+## 现状：可独立部署的完整流程引擎
 
-本库当前完成 **S0**——引擎 crate 已从 cmx-container 物理迁入本 workspace，编译独立成立，自带 demo 可独立运行；平台（cmx-container）经保留的 `cmx-flow-api` 适配层跨 workspace 路径引用本库，功能零回归。
+S0–S6 迁移里程碑已收敛完毕，本库当前是一个可直接部署运行的流程引擎微服务（主应用 `cmx-flow-server`，默认 :8091；平台 cmx-container 经 `cmx-flow-api` 适配层跨 workspace 引用）。能力面概览，细节以 `docs/usage/` 11 篇使用说明为准：
 
-后续里程碑（S1 四外部适配器 / S2 多租户认证 / S3 headless API / S4 前端抽核 / S5 可嵌组件 / S6 平台对接 service_rpc）见方案文档。
+- **引擎内核**：BPMN 子集编译执行——用户 / 服务 / 业务规则任务，排他 / 并行 / 包容 / 事件四种网关，定时器 / 错误 / 消息的边界与中间捕获事件，调用活动（子流程维度路由），嵌入 + 事件子流程，多实例（会签 / 顺序）与完成条件；
+- **审批操作**：同意 / 驳回（合法退回目标，可退发起人）/ 转办 / 委派 / 前后加签 / 抄送（已读未读）/ 催办 / 审批意见 / 发起人撤回 / 实例挂起恢复；
+- **版本与迁移**：发布版本 +1、历史版本激活 / 删除、实例发起时 pin 版本、运行实例跨版本迁移（含干跑校验与 violation 清单）；
+- **异步与容错**：定时器与异步作业均为租约抢占（SKIP LOCKED，多副本安全）、失败重试、死信队列 + 运维处置、Incident 台账 + 自动重试；
+- **事件与集成**：SSE 实时推送（多副本经 Redis pubsub 桥）+ outbox 持久化外发（webhook HMAC-SHA256 / Kafka / RabbitMQ，指数退避，死信处置，订阅规则 glob）+ 外部 Worker SDK + 决策表（可外接 cmx-rulesengine）；
+- **身份与多租户**：身份双模——内建 `fid_*` 六表或外接 IAM；租户 single / multi（db-per-tenant）；
+- **可观测性**：实例运维台（令牌位置 / incident 高亮 / SSE 实时刷新）、节点时效分析（`/analytics/node-timing`）、Prometheus `/metrics`、设计态模拟试跑；
+- **前端**：`web/ui-native/` 13 个原生页（设计 / 定义双工作台、待办中心、任务表单宿主、运维台、身份、表单注册、决策设计器、事件订阅与投递监控）。
+
+### 能力边界（BPMN 支持子集）
+
+编译器对未支持元素**显式报错**（`cmx-flow-bpmn` Unsupported），不静默降级：
+
+- ✅ 支持：startEvent（普通 / 消息）、endEvent（含 terminate）、userTask / serviceTask / businessRuleTask、四类网关、timer / error / message 的 boundaryEvent 与 intermediateCatchEvent、callActivity、subProcess（嵌入 + 事件子流程）、multiInstance；
+- ❌ 不支持：scriptTask / sendTask / receiveTask / manualTask、intermediateThrowEvent、complexGateway、信号事件（广播）、补偿事件、事务 / adHoc 子流程、subProcess 块级边界事件、定时 / 信号 / 错误启动事件（技术债 020 登记）。
+
+> S0–S6 原始规划见 [`docs/standalone-microservice-design.html`](docs/standalone-microservice-design.html)；实际演进以本节与 `docs/usage/` 为准。
 
 ## crate 布局
 
 ```
 crates/
-  cmx-flow-model     引擎语义中立内核：ProcessDefinition IR + 运行态 DTO + RuntimeStore 契约（零 cmx 依赖）
-  cmx-flow-bpmn      BPMN 2.0 XML → IR 编译器
-  cmx-flow-engine    令牌执行内核（等待态即提交点）+ delegate 注册表 + InMemoryStore
-  cmx-flow-def       流程定义持久化（草稿/发布/版本/装载）
-  cmx-flow-store-pg  RuntimeStore 的 PostgreSQL 实现 + IAM 候选人 resolver + 子流程组织 router
-  cmx-flow-demo      自包含 axum 演示服务（独立可执行，内联 SPA，落 PG）
-  cmx-flow-tests     引擎端到端测试（默认内存态，无外部依赖）
+  cmx-flow-model      引擎语义中立内核：ProcessDefinition IR + 运行态 DTO + 表达式 / 候选人语法 + RuntimeStore 契约（零 cmx 依赖）
+  cmx-flow-bpmn       BPMN 2.0 XML → IR 编译器（支持子集之外的元素显式 Unsupported）
+  cmx-flow-engine     令牌执行内核（等待态即提交点）+ delegate 注册表 + 实例迁移计划 + InMemoryStore
+  cmx-flow-def        流程定义持久化（草稿 / 发布 / 版本 / 装载）
+  cmx-flow-store-pg   RuntimeStore 的 PostgreSQL 实现 + IAM 候选人 resolver + 子流程组织 router
+  cmx-flow-identity   可选内建身份模块（org / role / position / user 六表 + 解析，「身份双模」的内建半）
+  cmx-flow-adapters   外部服务适配器：出站事件契约与投递通道（webhook / Kafka / RabbitMQ）+ HttpDelegate + 外接 IAM / 规则
+  cmx-flow-app        平台中立应用层（「一芯」）：headless REST 全部路由 + 引擎装配 + outbox / SSE / 设计协作
+  cmx-flow-server     独立微服务壳（cmx-web-chassis 装配：鉴权 / 多租户 / 托管 poller，:8091）
+  cmx-flow-worker-sdk 外部作业 worker 客户端 SDK（async-jobs 抢占协议）
+  cmx-flow-demo       自包含 axum 演示服务（独立可执行，内联 SPA，落 PG）
+  cmx-flow-tests      引擎端到端测试（默认内存态，无外部依赖）
 ```
 
 ## 依赖策略
