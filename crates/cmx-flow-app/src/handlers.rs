@@ -1743,10 +1743,12 @@ pub async fn complete_task(
     let rt = flow().await?;
     match crate::tenant::current_user() {
         Some(user) => {
-            let allowed = crate::biz_link::task_assignee(&rt, &req.instance_id, &task_id)
-                .await
-                .as_deref()
-                    == Some(user.as_str())
+            let assignee = crate::biz_link::task_assignee(&rt, &req.instance_id, &task_id).await;
+            // T0b 授权：assignee 可能存 user_id（物化派单）或 username（定义按名派单，如 s5_voucher→"admin"），
+            // 故与「当前用户 id」及「展示名 username」双比对；再退候选表（物化 resolved_user_id）。
+            let display = crate::tenant::current_display_user();
+            let allowed = assignee.as_deref() == Some(user.as_str())
+                || matches!((assignee.as_deref(), display.as_deref()), (Some(a), Some(d)) if a == d)
                 || crate::biz_link::task_has_candidate(&rt, &task_id, &user).await;
             if !allowed {
                 return Err(crate::resp::biz_err(
