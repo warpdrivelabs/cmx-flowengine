@@ -314,26 +314,17 @@ fn find_process<'a>(doc: &'a Document<'_>) -> Result<Node<'a, 'a>> {
     first.ok_or_else(|| Error::MissingElement("definitions 下没有 process".into()))
 }
 
-/// P0 审批定义抽离后的 userTask 解析：**零审批属性**（§2.4 BPMN 新契约）。
+/// userTask 解析：审批人事属性零容忍、表单属性照常编入。
 ///
-/// 构造空 `UserTask`。检测到遗留审批属性（assignee / candidateUsers / candidateGroups /
-/// candidates / cc / formKey / formMode / formFields，方言前缀无关）或
-/// `multiInstanceLoopCharacteristics` 子元素 → **warn 并忽略，编译继续**：这些配置的迁入地
-/// 都是「审批定义」工作台（组织 × 流程维度配置），且运行时发起有提交闸兜底（节点未配置
-/// 审批定义 → 实例创建报 ApprovalGateMissing），不会静默丢审批人；报错会导致历史已发布
-/// 定义（库内 BPMN 无法追溯修改）重载整体失败。绑定 = def_key + 节点 bpmn_id + 组织，
-/// 不新增任何引用属性。流程级 cmx:startFormKey / withdrawPolicy / varSchema 不受影响。
+/// 审批人事要素（assignee / candidateUsers / candidateGroups / candidates / cc，方言前缀
+/// 无关）与 `multiInstanceLoopCharacteristics` 子元素已迁「审批定义」工作台（组织 × 流程
+/// 维度）——检测到 → **warn 并忽略，编译继续**：报错会导致历史已发布定义（库内 BPMN 无法
+/// 追溯修改）重载整体失败，且运行时发起有提交闸兜底（节点未配置审批定义 → 实例创建报
+/// ApprovalGateMissing），不会静默丢审批人。**表单三属性例外**：formKey / formMode /
+/// formFields 是「这个环节办什么单、怎么渲染」的定义级事实，与组织无关，照常编入 IR
+/// （改动随定义重新发布生效）。流程级 cmx:startFormKey / withdrawPolicy / varSchema 不受影响。
 fn parse_user_task(node: &Node) -> Result<NodeKind> {
-    const LEGACY_ATTRS: &[&str] = &[
-        "assignee",
-        "candidateUsers",
-        "candidateGroups",
-        "candidates",
-        "cc",
-        "formKey",
-        "formMode",
-        "formFields",
-    ];
+    const LEGACY_ATTRS: &[&str] = &["assignee", "candidateUsers", "candidateGroups", "candidates", "cc"];
     let legacy: Vec<String> = LEGACY_ATTRS
         .iter()
         .filter_map(|a| local_attr(node, a).map(|v| format!("{a}=\"{v}\"")))
@@ -341,8 +332,8 @@ fn parse_user_task(node: &Node) -> Result<NodeKind> {
     if !legacy.is_empty() {
         tracing::warn!(
             node = node.attribute("id").unwrap_or("<无 id>"),
-            "userTask 携带遗留审批属性 {}（已忽略，编译继续）：审批配置已抽离到「审批定义」\
-             （按组织 × 流程在工作台配置，子组织默认继承上级），BPMN 节点不再接受任何审批属性——\
+            "userTask 携带遗留审批属性 {}（已忽略，编译继续）：审批人配置已抽离到「审批定义」\
+             （按组织 × 流程在工作台配置，子组织默认继承上级），BPMN 节点不再接受审批人事属性——\
              请删除该属性，改在审批定义工作台为节点配置审批对象，否则实例发起时会被提交闸拦截",
             legacy.join(" ")
         );
@@ -359,7 +350,19 @@ fn parse_user_task(node: &Node) -> Result<NodeKind> {
              BPMN 不再携带；节点未配置审批定义时实例发起会被提交闸拦截"
         );
     }
-    Ok(NodeKind::UserTask(UserTask {}))
+    // F2：表单绑定（cmx:formKey / formMode / formFields，前缀无关，同 assignee 的读法）。
+    Ok(NodeKind::UserTask(UserTask {
+        form_key: local_attr(node, "formKey"),
+        form_mode: local_attr(node, "formMode"),
+        form_fields: local_attr(node, "formFields")
+            .map(|s| {
+                s.split(',')
+                    .map(|x| x.trim().to_string())
+                    .filter(|x| !x.is_empty())
+                    .collect()
+            })
+            .unwrap_or_default(),
+    }))
 }
 
 /// 判断 endEvent 是否为终止事件（含 `<terminateEventDefinition>` 子元素，前缀/方言无关）。
@@ -1050,7 +1053,7 @@ mod required_contract_tests {
         assert_eq!(schema.decls[0].description.as_deref(), Some("发起人 id"));
     }
 
-    /// P0 新契约（后放宽为兼容模式）：userTask 携带任何遗留审批属性 → warn 并忽略、
+    /// P0 契约（兼容模式）：userTask 携带遗留**审批人事**属性 → warn 并忽略、
     /// 编译继续——历史已发布定义（库内 BPMN 无法追溯修改）重载不再整体失败；
     /// 运行时发起闸兜底（节点未配置审批定义 → ApprovalGateMissing），不会静默丢审批人。
     #[test]
@@ -1061,9 +1064,6 @@ mod required_contract_tests {
             r#"flowable:candidateGroups="finance""#,
             r#"cmx:candidates="role(finance)""#,
             r#"cmx:cc="user(u_boss)""#,
-            r#"cmx:formKey="expense_main""#,
-            r#"cmx:formMode="edit""#,
-            r#"cmx:formFields="amount,reason""#,
         ] {
             let xml = format!(
                 r#"<?xml version="1.0" encoding="UTF-8"?>
@@ -1082,7 +1082,9 @@ mod required_contract_tests {
             let (warns, def) = crate::warn_capture::capture_warns(|| compile(&xml));
             let def = def.expect("遗留审批属性应降级为警告，编译继续");
             match &def.node_by_bpmn("t").unwrap().kind {
-                NodeKind::UserTask(ut) => assert_eq!(*ut, UserTask {}, "遗留属性应被忽略为空结构"),
+                NodeKind::UserTask(ut) => {
+                    assert_eq!(*ut, UserTask::default(), "遗留审批属性应被忽略为缺省结构")
+                }
                 other => panic!("t 应为 userTask，实际 {other:?}"),
             }
             assert!(
@@ -1116,7 +1118,9 @@ mod required_contract_tests {
         let (warns, def) = crate::warn_capture::capture_warns(|| compile(xml));
         let def = def.expect("遗留 MI 应降级为警告，编译继续");
         match &def.node_by_bpmn("t").unwrap().kind {
-            NodeKind::UserTask(ut) => assert_eq!(*ut, UserTask {}, "MI 应被忽略为空结构"),
+            NodeKind::UserTask(ut) => {
+                assert_eq!(*ut, UserTask::default(), "MI 应被忽略为缺省结构")
+            }
             other => panic!("t 应为 userTask，实际 {other:?}"),
         }
         assert!(
@@ -1127,7 +1131,38 @@ mod required_contract_tests {
         );
     }
 
-    /// P0 新契约：零审批属性的 userTask 正常编译为空结构。
+    /// 表单三属性（cmx:formKey / formMode / formFields）是定义级配置：照常编入 IR，
+    /// 且不发遗留警告（P0 一度误迁审批定义，后归还流程定义——表单与组织无关）。
+    #[test]
+    fn form_attributes_parsed_into_ir_without_warning() {
+        let xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+<definitions xmlns="http://www.omg.org/spec/BPMN/20100524/MODEL"
+             xmlns:cmx="http://cmx/flow">
+  <process id="p" isExecutable="true">
+    <startEvent id="s"/>
+    <sequenceFlow id="f0" sourceRef="s" targetRef="t"/>
+    <userTask id="t" cmx:formKey="pay.review" cmx:formMode="edit" cmx:formFields="amount, reason, ,"/>
+    <sequenceFlow id="f1" sourceRef="t" targetRef="e"/>
+    <endEvent id="e"/>
+  </process>
+</definitions>"#;
+        let (warns, def) = crate::warn_capture::capture_warns(|| compile(xml));
+        let def = def.expect("表单属性应正常编译");
+        match &def.node_by_bpmn("t").unwrap().kind {
+            NodeKind::UserTask(ut) => {
+                assert_eq!(ut.form_key.as_deref(), Some("pay.review"));
+                assert_eq!(ut.form_mode.as_deref(), Some("edit"));
+                assert_eq!(ut.form_fields, vec!["amount", "reason"], "应去空白、丢空段");
+            }
+            other => panic!("t 应为 userTask，实际 {other:?}"),
+        }
+        assert!(
+            !warns.iter().any(|m| m.contains("遗留")),
+            "表单属性不是遗留审批属性，不应告警，实际: {warns:?}"
+        );
+    }
+
+    /// 零属性的 userTask 正常编译为缺省结构。
     #[test]
     fn clean_user_task_compiles_to_empty_struct() {
         let xml = r#"<?xml version="1.0" encoding="UTF-8"?>
@@ -1142,7 +1177,7 @@ mod required_contract_tests {
 </definitions>"#;
         let def = compile(xml).expect("干净 userTask 应编译");
         match &def.node_by_bpmn("t").unwrap().kind {
-            NodeKind::UserTask(ut) => assert_eq!(*ut, UserTask {}),
+            NodeKind::UserTask(ut) => assert_eq!(*ut, UserTask::default()),
             other => panic!("t 应为 userTask，实际 {other:?}"),
         }
     }

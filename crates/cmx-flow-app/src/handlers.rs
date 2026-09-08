@@ -13,7 +13,6 @@ use axum::Json;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::HashMap;
-use cmx_flow_model::ApprovalResolver as _;
 
 use crate::resp::{ApiResp, FlowError, Result};
 
@@ -1816,25 +1815,18 @@ pub async fn delete_form_binding(
     {
         let rt = flow().await?;
         let defs = rt.definitions.read().await;
-        // P0：formKey 引用源已从 BPMN 节点属性迁到审批定义（nodes[*].form.formKey）——
-        // 扫描已装载定义对应的审批定义内容（active，页内 def 数量有界）。
-        let mut referencing: Vec<String> = Vec::new();
-        for d in defs.iter() {
-            let mut referenced = false;
-            for org_row in crate::approval::referenced_orgs(&d.key).await.unwrap_or_default() {
-                if let Ok(Some(content)) = crate::approval::active_content_pub(&d.key, &org_row).await
-                    && content.nodes.values().any(|n| {
-                        n.form.as_ref().and_then(|f| f.form_key.as_deref()) == Some(req.form_key.as_str())
-                    })
-                {
-                    referenced = true;
-                    break;
-                }
-            }
-            if referenced {
-                referencing.push(d.key.clone());
-            }
-        }
+        // formKey 引用源 = 流程定义 IR 的 userTask.form_key（表单是定义级配置）。
+        let referencing: Vec<String> = defs
+            .iter()
+            .filter(|d| {
+                d.nodes.iter().any(|n| matches!(
+                    &n.kind,
+                    cmx_flow_model::NodeKind::UserTask(ut)
+                        if ut.form_key.as_deref() == Some(req.form_key.as_str())
+                ))
+            })
+            .map(|d| d.key.clone())
+            .collect();
         if !referencing.is_empty() {
             return Err(FlowError::bad_request(format!(
                 "FORM_KEY_REFERENCED: 表单 {} 仍被流程定义引用: {}；请先解除定义中的表单绑定",
@@ -2776,19 +2768,18 @@ pub async fn get_my_tasks(
     };
     let raws = page.rows;
 
-    // P0：表单改读审批定义（live 口径），按页批量解析（FormMap）；定义名仍取装载集合。
-    // R4.1：定义名按 (key, 实例 pin 版本) 取——发布新版本后，在跑实例待办仍按 pin 版本归属。
+    // 表单读流程定义（IR 节点属性），按页批量解析（FormMap）；定义名同源。
+    // R4.1：定义名/表单均按 (key, 实例 pin 版本) 取——发布新版本后，在跑实例待办仍按 pin 版本归属。
     let defs = rt.definitions.read().await;
-    let forms = form_map_for_page(&rt, &raws).await;
+    let forms = form_map_for_page(&defs, &raws);
     let tasks: Vec<Value> = raws
         .iter()
         .map(|t| {
             let def_name = find_def_for_task(&defs, &t.definition_key, t.definition_version)
                 .and_then(|d| d.name.clone());
             let form_key0 = t.node_bpmn_id.clone();
-            let org0 = t.org_id.clone().unwrap_or_default();
             let (form_key, form_mode, form_fields) = forms
-                .get(&(t.definition_key.clone(), form_key0, org0))
+                .get(&(t.definition_key.clone(), form_key0))
                 .cloned()
                 .unwrap_or((None, None, vec![]));
             let vars: Value = t
@@ -2855,50 +2846,46 @@ pub fn find_def_for_task<'a>(
     defs.iter().find(|d| d.key == key)
 }
 
-/// P0：页级表单投影缓存——key = (def_key, node, org) → (formKey, formMode, formFields)。
-/// 表单改读**审批定义**（live 口径：查看待办时读最新激活配置），按页内 distinct 键批量
-/// 解析（防 N+1；页大小有界）。
-pub type FormMap = HashMap<(String, String, String), (Option<String>, Option<String>, Vec<String>)>;
+/// 页级表单投影——key = (def_key, node_bpmn_id) → (formKey, formMode, formFields)。
+/// 表单是**流程定义**的一部分（userTask `cmx:formKey/formMode/formFields` → IR）：
+/// 按 (key, 实例 pin 版本) 反查装载集合（R4：发布新版本后，在跑实例待办表单不错版）。
+/// 按页内 distinct 键批量解析（防 N+1；页大小有界）。
+pub type FormMap = HashMap<(String, String), (Option<String>, Option<String>, Vec<String>)>;
 
-/// 批量解析一页行的表单投影（行须带 org_id——biz_link 五列表已补）。
-async fn form_map_for_page(rt: &FlowRuntime, rows: &[crate::biz_link::RawTodo]) -> FormMap {
-    let mut keys: Vec<(String, String, String)> = Vec::new();
+/// 批量解析一页行的表单投影（同步、纯读装载集合；pub 供集成测试钉行为）。
+pub fn form_map_for_page(
+    defs: &[cmx_flow_model::ProcessDefinition],
+    rows: &[crate::biz_link::RawTodo],
+) -> FormMap {
+    let mut map = FormMap::new();
     for t in rows {
         let node = t
             .current_node
             .clone()
             .filter(|s| !s.is_empty())
             .unwrap_or_else(|| t.node_bpmn_id.clone());
-        let k = (t.definition_key.clone(), node, t.org_id.clone().unwrap_or_default());
-        if !keys.contains(&k) {
-            keys.push(k);
+        let k = (t.definition_key.clone(), node.clone());
+        if map.contains_key(&k) {
+            continue;
         }
-    }
-    let mut map = FormMap::new();
-    for (def_key, node, org) in &keys {
-        let triple = rt
-            .approval_resolver
-            .resolve_node(def_key, node, org)
-            .await
-            .ok()
-            .flatten()
-            .map(|rc| {
-                let f = rc.approval.form;
-                (
-                    f.as_ref().and_then(|x| x.form_key.clone()),
-                    f.as_ref().and_then(|x| x.form_mode.clone()),
-                    f.map(|x| x.form_fields).unwrap_or_default(),
-                )
+        let triple = find_def_for_task(defs, &t.definition_key, t.definition_version)
+            .and_then(|d| d.node_by_bpmn(&node))
+            .map(|n| match &n.kind {
+                cmx_flow_model::NodeKind::UserTask(ut) => {
+                    (ut.form_key.clone(), ut.form_mode.clone(), ut.form_fields.clone())
+                }
+                _ => (None, None, Vec::new()),
             })
-            .unwrap_or((None, None, vec![]));
-        map.insert((def_key.clone(), node.clone(), org.clone()), triple);
+            .unwrap_or((None, None, Vec::new()));
+        map.insert(k, triple);
     }
     map
 }
 
 /// [`form_map_for_page`] 的 pub 门（ops.rs 实例列表复用同一投影）。
 pub async fn form_map_pub(rt: &FlowRuntime, rows: &[crate::biz_link::RawTodo]) -> FormMap {
-    form_map_for_page(rt, rows).await
+    let defs = rt.definitions.read().await;
+    form_map_for_page(&defs, rows)
 }
 
 /// 分页列表通用请求体（我发起的/抄送我的/我已办共用；原 Query 参数收编为 POST body）。
@@ -2936,8 +2923,7 @@ impl ListQuery {
 }
 
 /// 把 RawTodo 投影成前端待办 JSON（含变量投影 + 状态/申请人）。用于实例/抄送/已办列表。
-/// P0：表单不再反查 BPMN 定义节点属性（审批配置已抽离），改由 [`FormMap`] 提供
-/// （审批定义 live 投影，[`form_map_for_page`] 批量预解析）。
+/// 表单由 [`FormMap`] 提供（流程定义 IR 投影，[`form_map_for_page`] 批量预解析）。
 pub fn raw_todo_json(
     t: &crate::biz_link::RawTodo,
     defs: &[cmx_flow_model::ProcessDefinition],
@@ -2949,16 +2935,15 @@ pub fn raw_todo_json(
         .and_then(|s| serde_json::from_str(s).ok())
         .unwrap_or(Value::Null);
     let vget = |k: &str| vars.get(k).cloned().unwrap_or(Value::Null);
-    // 表单键：(def, node, org)。cc/done 的 current_node = 真实节点；initiated = 当前活动令牌节点。
+    // 表单键：(def, node)。cc/done 的 current_node = 真实节点；initiated = 当前活动令牌节点。
     let node_for_form = t
         .current_node
         .as_deref()
         .filter(|s| !s.is_empty())
         .unwrap_or(&t.node_bpmn_id)
         .to_string();
-    let org = t.org_id.clone().unwrap_or_default();
     let (form_key, form_mode, _ff) = forms
-        .get(&(t.definition_key.clone(), node_for_form, org))
+        .get(&(t.definition_key.clone(), node_for_form))
         .cloned()
         .unwrap_or((None, None, vec![]));
     // 定义名（展示用）仍按 (key, pin 版本) 从装载集合取。
@@ -2987,12 +2972,12 @@ pub fn raw_todo_json(
 }
 
 async fn page_resp(
-    rt: &FlowRuntime,
+    _rt: &FlowRuntime,
     page: crate::biz_link::TodoPage,
     f: &crate::biz_link::TodoFilter,
     defs: &[cmx_flow_model::ProcessDefinition],
 ) -> Json<ApiResp<Value>> {
-    let forms = form_map_for_page(rt, &page.rows).await;
+    let forms = form_map_for_page(defs, &page.rows);
     let items: Vec<Value> = page.rows.iter().map(|t| raw_todo_json(t, defs, &forms)).collect();
     let (pno, psize) = f.norm();
     Json(ApiResp::ok(json!({

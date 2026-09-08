@@ -1,7 +1,8 @@
 //! R4.1 app 层测试：任务投影按实例 pin 版本取数 + 删版本护栏计数 + 待办行 version 读回。
 //!
-//! 内存段（始终可跑）：find_def_for_task 三段确定性 fallback、raw_todo_json 按 pin 版本
-//! 反查 formKey（发布新版本后在跑实例待办表单不错版——技术债 006 残余的核心用户可见面）。
+//! 内存段（始终可跑）：find_def_for_task 三段确定性 fallback、raw_todo_json 表单按 pin 版本
+//! 定义取（表单是流程定义的一部分——发布新版本后在跑实例待办表单不错版，技术债 006 残余
+//! 的核心用户可见面）。
 //!
 //! PG 段（#[ignore] 门控，TEST_PG_URL）：
 //!   TEST_PG_URL=postgres://dbuser:pwd@host:5432/cmx_fico \
@@ -11,16 +12,17 @@
 use cmx_flow_bpmn::compile;
 use cmx_flow_model::ProcessDefinition;
 
-/// v1 图：t1(formKey=F1) → t1_extra(F0) → end；v2 图：t1(formKey=F2) → end。
+/// v1 图：t1(formKey=F1) → end；v2 图：t1(formKey=F2) → end。
 fn v1_def() -> ProcessDefinition {
     let mut d = compile(
         r#"<?xml version="1.0" encoding="UTF-8"?>
 <definitions xmlns="http://www.omg.org/spec/BPMN/20100524/MODEL"
-             xmlns:flowable="http://flowable.org/bpmn">
+             xmlns:flowable="http://flowable.org/bpmn"
+             xmlns:cmx="http://cmx/flow">
   <process id="pin_proj" name="投影v1" isExecutable="true">
     <startEvent id="start"/>
     <sequenceFlow id="s0" sourceRef="start" targetRef="t1"/>
-    <userTask id="t1" name="一审"/>
+    <userTask id="t1" name="一审" cmx:formKey="F1" cmx:formMode="approve" cmx:formFields="amount"/>
     <sequenceFlow id="s1" sourceRef="t1" targetRef="done"/>
     <endEvent id="done"/>
   </process>
@@ -35,11 +37,12 @@ fn v2_def() -> ProcessDefinition {
     let mut d = compile(
         r#"<?xml version="1.0" encoding="UTF-8"?>
 <definitions xmlns="http://www.omg.org/spec/BPMN/20100524/MODEL"
-             xmlns:flowable="http://flowable.org/bpmn">
+             xmlns:flowable="http://flowable.org/bpmn"
+             xmlns:cmx="http://cmx/flow">
   <process id="pin_proj" name="投影v2" isExecutable="true">
     <startEvent id="start"/>
     <sequenceFlow id="s0" sourceRef="start" targetRef="t1"/>
-    <userTask id="t1" name="一审"/>
+    <userTask id="t1" name="一审" cmx:formKey="F2"/>
     <sequenceFlow id="s1" sourceRef="t1" targetRef="done"/>
     <endEvent id="done"/>
   </process>
@@ -68,7 +71,8 @@ fn bare_def() -> ProcessDefinition {
     .expect("裸编译失败")
 }
 
-/// T1.3 核心：在跑实例（pin v1）的待办表单按 v1 取（F1），即使 active 已是 v2（F2）。
+/// T1.3 核心：在跑实例（pin v1）的待办表单按 v1 定义取（F1），即使 active 已是 v2（F2）
+/// ——表单是流程定义的一部分，随 pin 版本走，不随最新发布漂移。
 #[tokio::test]
 async fn todo_form_uses_pin_version() {
     let defs = vec![v1_def(), v2_def()]; // 装载序：active v1 先入（此时 v2 未发）——
@@ -90,23 +94,23 @@ async fn todo_form_uses_pin_version() {
         org_id: Some("o1".to_string()),
         delegation_state: None,
     };
-    // P0：表单投影迁「审批定义」（live），不再按定义 pin 版本取节点属性——FormMap 是唯一来源。
-    let mut forms = std::collections::HashMap::new();
-    forms.insert(
-        ("pin_proj".to_string(), "t1".to_string(), "o1".to_string()),
-        (Some("F1".to_string()), Some("approve".to_string()), vec!["amount".to_string()]),
-    );
+    // 表单投影 = 流程定义 IR（userTask cmx:formKey…），按 (key, pin 版本) 反查。
+    let forms = cmx_flow_app::handlers::form_map_for_page(&defs, std::slice::from_ref(&row));
     let v = cmx_flow_app::handlers::raw_todo_json(&row, &defs, &forms);
-    assert_eq!(v["formKey"], "F1", "FormMap 命中应取审批定义表单");
+    assert_eq!(v["formKey"], "F1", "pin v1 实例待办表单应按 v1 定义取");
+    assert_eq!(v["formMode"], "approve");
 
-    // pin v2 的实例 → 同一审批定义 live 表单（版本差异只在定义名投影）。
+    // pin v2 的实例 → 按 v2 定义取 F2（同节点不同版本可有不同表单）。
     let row2 = cmx_flow_app::biz_link::RawTodo { definition_version: Some(2), ..row };
-    // P0：表单 live 语义——同 (def,node,org) 的 FormMap 命中对两版本一致（F1）；FormMap
-    // 缺失则 formKey 为 null（不再退定义节点属性）。
-    let v2 = cmx_flow_app::handlers::raw_todo_json(&row2, &defs, &forms);
-    assert_eq!(v2["formKey"], "F1", "live 表单按 (def,node,org) 命中，与 pin 版本无关");
-    let v3 = cmx_flow_app::handlers::raw_todo_json(&row2, &defs, &Default::default());
-    assert!(v3["formKey"].is_null(), "FormMap 缺失 → formKey null（无节点属性可退）");
+    let forms2 = cmx_flow_app::handlers::form_map_for_page(&defs, std::slice::from_ref(&row2));
+    let v2 = cmx_flow_app::handlers::raw_todo_json(&row2, &defs, &forms2);
+    assert_eq!(v2["formKey"], "F2", "pin v2 实例待办表单应按 v2 定义取");
+
+    // 定义不在装载集合（如历史归档）→ formKey null（前端按无表单纯审批渲染）。
+    let row3 = cmx_flow_app::biz_link::RawTodo { definition_key: "gone".into(), ..row2 };
+    let forms3 = cmx_flow_app::handlers::form_map_for_page(&defs, std::slice::from_ref(&row3));
+    let v3 = cmx_flow_app::handlers::raw_todo_json(&row3, &defs, &forms3);
+    assert!(v3["formKey"].is_null(), "定义缺失 → formKey null");
 }
 
 /// fallback 三段：pin miss 退裸装载条目；pin None 退首个（active）。

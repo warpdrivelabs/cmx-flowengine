@@ -5,9 +5,10 @@
  * 引擎不再接触 XML。M1 支持子集：startEvent / endEvent / userTask / serviceTask /
  * exclusiveGateway + 带条件 sequenceFlow；遇到未支持的活动类元素显式报错而非静默丢弃。
  *
- * P0 审批定义抽离后：userTask **零审批属性**——携带 assignee/candidates/cc/formKey 等
- * 遗留属性或 multiInstanceLoopCharacteristics 时 **warn 并忽略、编译继续**（见
- * compiler::parse_user_task；运行时发起闸兜底，配置一律改在「审批定义」工作台维护）。
+ * P0 审批定义抽离、表单归还定义：userTask **零审批人事属性**——携带 assignee/candidates/cc
+ * 等遗留属性或 multiInstanceLoopCharacteristics 时 **warn 并忽略、编译继续**（见
+ * compiler::parse_user_task；运行时发起闸兜底，审批人配置一律改在「审批定义」工作台维护）；
+ * cmx:formKey / formMode / formFields 是定义级表单绑定，照常编入 IR。
  */
 
 pub mod compiler;
@@ -103,10 +104,10 @@ mod tests {
         // start 指向 startEvent
         assert!(matches!(def.node(def.start).kind, NodeKind::StartEvent));
 
-        // userTask 编译为空结构（审批配置在「审批定义」，BPMN 零审批属性）。
+        // userTask 编译为缺省结构（审批人在「审批定义」，BPMN 零审批人事属性）。
         let review = def.node_by_bpmn("review").unwrap();
         match &review.kind {
-            NodeKind::UserTask(ut) => assert_eq!(*ut, cmx_flow_model::UserTask {}),
+            NodeKind::UserTask(ut) => assert_eq!(*ut, cmx_flow_model::UserTask::default()),
             other => panic!("review 应为 userTask，实际 {other:?}"),
         }
 
@@ -226,16 +227,15 @@ mod tests {
     }
 
     #[test]
-    fn ignores_legacy_candidate_and_form_attributes_with_warning() {
-        // candidateUsers / candidateGroups / candidates / cc / formKey / formMode / formFields
-        // 全部为遗留审批属性：warn 并忽略，编译继续（兼容历史已发布定义重载）。
+    fn ignores_legacy_candidate_attributes_with_warning() {
+        // candidateUsers / candidateGroups / candidates / cc 全部为遗留审批人事属性：
+        // warn 并忽略，编译继续（兼容历史已发布定义重载）。表单三属性不在此列（定义级，
+        // 照常编入 IR，见 form_attributes_parsed_into_ir_without_warning）。
         for attr in [
             r#"flowable:candidateUsers="u1,u2""#,
             r#"flowable:candidateGroups="finance,legal""#,
             r#"xmlns:cmx="http://cmx/flow" cmx:candidates="position(cfo), org(d_fin)""#,
             r#"xmlns:cmx="http://cmx/flow" cmx:cc="user(u_boss)""#,
-            r#"xmlns:cmx="http://cmx/flow" cmx:formKey="expense_main" cmx:formMode="edit""#,
-            r#"xmlns:cmx="http://cmx/flow" cmx:formFields="amount,reason""#,
         ] {
             let xml = format!(
                 r#"<definitions xmlns="http://www.omg.org/spec/BPMN/20100524/MODEL"
@@ -251,7 +251,7 @@ mod tests {
             let (warns, def) = warn_capture::capture_warns(|| compile(&xml));
             let def = def.expect("遗留属性应降级为警告，编译继续");
             match &def.node_by_bpmn("t").unwrap().kind {
-                NodeKind::UserTask(ut) => assert_eq!(*ut, cmx_flow_model::UserTask {}, "遗留属性应被忽略为空结构"),
+                NodeKind::UserTask(ut) => assert_eq!(*ut, cmx_flow_model::UserTask::default(), "遗留属性应被忽略为缺省结构"),
                 other => panic!("t 应为 userTask，实际 {other:?}"),
             }
             assert!(

@@ -362,15 +362,26 @@ impl NodeKind {
     }
 }
 
-/// 用户任务的静态配置（P0 审批定义抽离后为**空结构**）。
+/// 用户任务的静态配置。
 ///
-/// 历史上的审批要素（assignee / candidateGroups / candidates / cc / formKey / formMode /
-/// formFields / multiInstanceLoopCharacteristics）已全部迁往「审批定义」（组织 × 流程维度，
-/// 见 [`crate::approval`]）——BPMN 节点零审批属性、不新增引用属性：绑定 = def_key + 节点
-/// bpmn_id + 组织（隐式关联）。保留空结构是为了让 `NodeKind::UserTask(_)` 的 match 臂形态
-/// 与拓扑校验保持不变（编译器检测到遗留审批属性会**显式报错**，指引改用审批定义）。
+/// 审批人事要素（assignee / candidateGroups / candidates / cc / multiInstanceLoopCharacteristics）
+/// 已迁往「审批定义」（组织 × 流程维度，见 [`crate::approval`]）——BPMN 节点不带审批属性：
+/// 绑定 = def_key + 节点 bpmn_id + 组织（隐式关联）。**表单绑定例外**：formKey / formMode /
+/// formFields 是「这个环节办什么单、怎么渲染」的定义级事实，与组织无关，仍随流程定义走
+/// （BPMN 属性 → IR，改表单 = 改定义并重新发布）。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct UserTask {}
+pub struct UserTask {
+    /// 绑定表单逻辑名（F2，`cmx:formKey`）。空 = 该环节无表单（纯审批按钮）。
+    /// 运行期由待办/表单宿主经表单注册表解析成具体页。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub form_key: Option<String>,
+    /// 表单模式（F2）：edit | readonly | approve。空 = 默认 approve（审阅 + 意见）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub form_mode: Option<String>,
+    /// 本环节可写字段白名单（F2 仅透传；F4 据此限制表单可编辑区）。空 = 不限制。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub form_fields: Vec<String>,
+}
 
 /// 一条候选人引用（候选人表达式的解析产物）。
 ///

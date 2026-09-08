@@ -31,7 +31,7 @@ pub use error::{Error, Result};
 pub use expr::{BuiltinFn, builtin_catalog, eval_condition, eval_value, interpolate, validate_syntax};
 pub use approval::{
     ApprovalDefContent, ApprovalMode, ApprovalResolver, AssignWay, EmptyPolicy,
-    FormConfig, NodeApproval, OrgGraph, OrgSource, ResolvedNodeApproval, SelfApproval,
+    NodeApproval, OrgGraph, OrgSource, ResolvedNodeApproval, SelfApproval,
     resolve_by_ancestry,
 };
 pub use ir::{

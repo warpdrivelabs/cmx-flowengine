@@ -71,9 +71,6 @@ pub struct NodeApproval {
     /// 一律不消费，保留发起人一票。
     #[serde(default)]
     pub self_approval: SelfApproval,
-    /// 节点表单（live 语义：查看待办时读最新）。
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub form: Option<FormConfig>,
     /// 抄送（live 语义：办结时读最新展开）。
     #[serde(default)]
     pub cc: Vec<CandidateRef>,
@@ -96,7 +93,6 @@ impl Default for NodeApproval {
             empty_policy: EmptyPolicy::Incident,
             fallback_assignee: None,
             self_approval: SelfApproval::Normal,
-            form: None,
             cc: Vec::new(),
         }
     }
@@ -154,21 +150,6 @@ pub enum SelfApproval {
     Normal,
     /// 自动通过：仅 Single 通道且解析结果恰为发起人一人时生效。
     AutoPass,
-}
-
-/// 节点表单配置（原 BPMN formKey/formMode/formFields 内联字段的迁入地）。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[serde(rename_all = "camelCase")]
-pub struct FormConfig {
-    /// 表单逻辑名（宿主页坐标注册表键）。
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub form_key: Option<String>,
-    /// 表单模式：edit | readonly | approve（缺省 approve）。
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub form_mode: Option<String>,
-    /// 本环节可写字段白名单。空 = 不限制。
-    #[serde(default)]
-    pub form_fields: Vec<String>,
 }
 
 /// 继承解析结果：节点配置 + 它来自哪个组织（coverage 高亮 / 留痕用）。
