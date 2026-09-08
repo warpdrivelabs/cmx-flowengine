@@ -318,8 +318,10 @@ fn find_process<'a>(doc: &'a Document<'_>) -> Result<Node<'a, 'a>> {
 ///
 /// 构造空 `UserTask`。检测到遗留审批属性（assignee / candidateUsers / candidateGroups /
 /// candidates / cc / formKey / formMode / formFields，方言前缀无关）或
-/// `multiInstanceLoopCharacteristics` 子元素 → **显式编译错误**（防静默丢配置），文案指引
-/// 改用「审批定义」工作台（组织 × 流程维度配置）。绑定 = def_key + 节点 bpmn_id + 组织，
+/// `multiInstanceLoopCharacteristics` 子元素 → **warn 并忽略，编译继续**：这些配置的迁入地
+/// 都是「审批定义」工作台（组织 × 流程维度配置），且运行时发起有提交闸兜底（节点未配置
+/// 审批定义 → 实例创建报 ApprovalGateMissing），不会静默丢审批人；报错会导致历史已发布
+/// 定义（库内 BPMN 无法追溯修改）重载整体失败。绑定 = def_key + 节点 bpmn_id + 组织，
 /// 不新增任何引用属性。流程级 cmx:startFormKey / withdrawPolicy / varSchema 不受影响。
 fn parse_user_task(node: &Node) -> Result<NodeKind> {
     const LEGACY_ATTRS: &[&str] = &[
@@ -332,26 +334,30 @@ fn parse_user_task(node: &Node) -> Result<NodeKind> {
         "formMode",
         "formFields",
     ];
-    for attr in LEGACY_ATTRS {
-        if let Some(v) = local_attr(node, attr) {
-            return Err(Error::Unsupported(format!(
-                "userTask (id={:?}) 携带遗留审批属性 {attr}=\"{v}\"：审批配置已抽离到「审批定义」\
-                 （按组织 × 流程在工作台配置，子组织默认继承上级），BPMN 节点不再接受任何审批属性——\
-                 请删除该属性，改在审批定义工作台为节点配置审批对象",
-                node.attribute("id")
-            )));
-        }
+    let legacy: Vec<String> = LEGACY_ATTRS
+        .iter()
+        .filter_map(|a| local_attr(node, a).map(|v| format!("{a}=\"{v}\"")))
+        .collect();
+    if !legacy.is_empty() {
+        tracing::warn!(
+            node = node.attribute("id").unwrap_or("<无 id>"),
+            "userTask 携带遗留审批属性 {}（已忽略，编译继续）：审批配置已抽离到「审批定义」\
+             （按组织 × 流程在工作台配置，子组织默认继承上级），BPMN 节点不再接受任何审批属性——\
+             请删除该属性，改在审批定义工作台为节点配置审批对象，否则实例发起时会被提交闸拦截",
+            legacy.join(" ")
+        );
     }
     let has_mi = node
         .children()
         .filter(Node::is_element)
         .any(|n| n.tag_name().name() == "multiInstanceLoopCharacteristics");
     if has_mi {
-        return Err(Error::Unsupported(format!(
-            "userTask (id={:?}) 携带遗留 multiInstanceLoopCharacteristics：会签/或签改在\
-             「审批定义」的处理方式（单签/或签/并行会签/串行会签）中配置，BPMN 不再携带",
-            node.attribute("id")
-        )));
+        tracing::warn!(
+            node = node.attribute("id").unwrap_or("<无 id>"),
+            "userTask 携带遗留 multiInstanceLoopCharacteristics（已忽略，编译继续）：\
+             会签/或签改在「审批定义」的处理方式（单签/或签/并行会签/串行会签）中配置，\
+             BPMN 不再携带；节点未配置审批定义时实例发起会被提交闸拦截"
+        );
     }
     Ok(NodeKind::UserTask(UserTask {}))
 }
@@ -1044,9 +1050,11 @@ mod required_contract_tests {
         assert_eq!(schema.decls[0].description.as_deref(), Some("发起人 id"));
     }
 
-    /// P0 新契约：userTask 携带任何遗留审批属性 → 编译显式报错（防静默丢配置）。
+    /// P0 新契约（后放宽为兼容模式）：userTask 携带任何遗留审批属性 → warn 并忽略、
+    /// 编译继续——历史已发布定义（库内 BPMN 无法追溯修改）重载不再整体失败；
+    /// 运行时发起闸兜底（节点未配置审批定义 → ApprovalGateMissing），不会静默丢审批人。
     #[test]
-    fn legacy_approval_attributes_rejected() {
+    fn legacy_approval_attributes_warned_and_ignored() {
         for attr in [
             r#"flowable:assignee="u1""#,
             r#"flowable:candidateUsers="u1,u2""#,
@@ -1071,18 +1079,25 @@ mod required_contract_tests {
   </process>
 </definitions>"#
             );
-            let err = compile(&xml).unwrap_err();
-            let msg = err.to_string();
+            let (warns, def) = crate::warn_capture::capture_warns(|| compile(&xml));
+            let def = def.expect("遗留审批属性应降级为警告，编译继续");
+            match &def.node_by_bpmn("t").unwrap().kind {
+                NodeKind::UserTask(ut) => assert_eq!(*ut, UserTask {}, "遗留属性应被忽略为空结构"),
+                other => panic!("t 应为 userTask，实际 {other:?}"),
+            }
             assert!(
-                matches!(err, Error::Unsupported(_)) && msg.contains("审批定义"),
-                "遗留属性 {attr} 应显式报错并指引审批定义，实际: {msg}"
+                warns
+                    .iter()
+                    .any(|m| m.contains("遗留审批属性") && m.contains("审批定义")),
+                "遗留属性 {attr} 应发出含审批定义指引的警告，实际: {warns:?}"
             );
         }
     }
 
-    /// P0 新契约：multiInstanceLoopCharacteristics 子元素 → 编译显式报错。
+    /// P0 新契约（后放宽为兼容模式）：multiInstanceLoopCharacteristics 子元素 →
+    /// warn 并忽略、编译继续，处理方式改在审批定义配置。
     #[test]
-    fn legacy_multi_instance_rejected() {
+    fn legacy_multi_instance_warned_and_ignored() {
         let xml = r#"<?xml version="1.0" encoding="UTF-8"?>
 <definitions xmlns="http://www.omg.org/spec/BPMN/20100524/MODEL"
              xmlns:flowable="http://flowable.org/bpmn">
@@ -1098,10 +1113,17 @@ mod required_contract_tests {
     <endEvent id="e"/>
   </process>
 </definitions>"#;
-        let err = compile(xml).unwrap_err();
+        let (warns, def) = crate::warn_capture::capture_warns(|| compile(xml));
+        let def = def.expect("遗留 MI 应降级为警告，编译继续");
+        match &def.node_by_bpmn("t").unwrap().kind {
+            NodeKind::UserTask(ut) => assert_eq!(*ut, UserTask {}, "MI 应被忽略为空结构"),
+            other => panic!("t 应为 userTask，实际 {other:?}"),
+        }
         assert!(
-            matches!(err, Error::Unsupported(_)) && err.to_string().contains("处理方式"),
-            "MI 子元素应显式报错并指引四态处理方式，实际: {err}"
+            warns
+                .iter()
+                .any(|m| m.contains("multiInstanceLoopCharacteristics") && m.contains("处理方式")),
+            "应发出含处理方式指引的警告，实际: {warns:?}"
         );
     }
 

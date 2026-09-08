@@ -6,7 +6,8 @@
  * exclusiveGateway + 带条件 sequenceFlow；遇到未支持的活动类元素显式报错而非静默丢弃。
  *
  * P0 审批定义抽离后：userTask **零审批属性**——携带 assignee/candidates/cc/formKey 等
- * 遗留属性或 multiInstanceLoopCharacteristics 一律编译显式报错（见 compiler::parse_user_task）。
+ * 遗留属性或 multiInstanceLoopCharacteristics 时 **warn 并忽略、编译继续**（见
+ * compiler::parse_user_task；运行时发起闸兜底，配置一律改在「审批定义」工作台维护）。
  */
 
 pub mod compiler;
@@ -14,6 +15,56 @@ pub mod error;
 
 pub use compiler::compile;
 pub use error::{Error, Result};
+
+/// 测试专用：极简 WARN 捕获 subscriber（无第三方依赖，`with_default` 线程局部作用域，
+/// 并行测试安全）。供 compiler / lib 两处契约测试断言「降级为警告」契约。
+#[cfg(test)]
+pub(crate) mod warn_capture {
+    use std::sync::{Arc, Mutex};
+
+    use tracing::field::{Field, Visit};
+    use tracing::{Event, Id, Metadata, Subscriber, subscriber::with_default};
+
+    #[derive(Clone, Default)]
+    struct Capture(Arc<Mutex<Vec<String>>>);
+
+    /// 只收 message 字段的访问器（结构化字段忽略）。
+    struct MsgVisitor(String);
+    impl Visit for MsgVisitor {
+        fn record_debug(&mut self, field: &Field, value: &dyn std::fmt::Debug) {
+            if field.name() == "message" {
+                self.0 = format!("{value:?}");
+            }
+        }
+    }
+
+    impl Subscriber for Capture {
+        fn enabled(&self, _meta: &Metadata<'_>) -> bool {
+            true
+        }
+        fn new_span(&self, _attrs: &tracing::span::Attributes<'_>) -> Id {
+            Id::from_u64(1)
+        }
+        fn record(&self, _span: &Id, _values: &tracing::span::Record<'_>) {}
+        fn record_follows_from(&self, _span: &Id, _follows: &Id) {}
+        fn event(&self, event: &Event<'_>) {
+            if *event.metadata().level() == tracing::Level::WARN {
+                let mut v = MsgVisitor(String::new());
+                event.record(&mut v);
+                self.0.lock().unwrap().push(v.0);
+            }
+        }
+        fn enter(&self, _span: &Id) {}
+        fn exit(&self, _span: &Id) {}
+    }
+
+    /// 在捕获作用域内执行 `f`，返回捕获到的全部 WARN 消息与 `f` 的结果。
+    pub(crate) fn capture_warns<R>(f: impl FnOnce() -> R) -> (Vec<String>, R) {
+        let cap = Capture::default();
+        let r = with_default(cap.clone(), f);
+        (cap.0.lock().unwrap().clone(), r)
+    }
+}
 
 #[cfg(test)]
 mod tests {
@@ -125,8 +176,9 @@ mod tests {
     }
 
     #[test]
-    fn rejects_legacy_multi_instance_forms() {
-        // 会签（并行）/或签（顺序）两种遗留写法都必须显式报错——四态改在审批定义配置。
+    fn ignores_legacy_multi_instance_forms_with_warning() {
+        // 会签（并行）/或签（顺序）两种遗留写法：warn 并忽略，编译继续——
+        // 四态处理方式改在审批定义配置，运行时发起闸兜底。
         let parallel = r#"<definitions xmlns="http://www.omg.org/spec/BPMN/20100524/MODEL"
                      xmlns:flowable="http://flowable.org/bpmn">
           <process id="p" isExecutable="true">
@@ -141,10 +193,15 @@ mod tests {
             <sequenceFlow id="f1" sourceRef="sign" targetRef="e"/>
             <endEvent id="e"/>
           </process></definitions>"#;
-        let err = compile(parallel).unwrap_err();
+        let (warns, def) = warn_capture::capture_warns(|| compile(parallel));
+        let def = def.expect("遗留 MI 应降级为警告，编译继续");
         assert!(
-            matches!(err, Error::Unsupported(_)) && err.to_string().contains("处理方式"),
-            "并行 MI 遗留写法应报错，实际: {err}"
+            matches!(def.node_by_bpmn("sign").unwrap().kind, NodeKind::UserTask(_)),
+            "sign 应编译为普通 userTask（MI 被忽略）"
+        );
+        assert!(
+            warns.iter().any(|m| m.contains("multiInstanceLoopCharacteristics") && m.contains("处理方式")),
+            "应发出含处理方式指引的警告，实际: {warns:?}"
         );
 
         let sequential = r#"<definitions xmlns="http://www.omg.org/spec/BPMN/20100524/MODEL">
@@ -159,17 +216,19 @@ mod tests {
             <sequenceFlow id="f1" sourceRef="chain" targetRef="e"/>
             <endEvent id="e"/>
           </process></definitions>"#;
-        let err = compile(sequential).unwrap_err();
+        let (warns, def) = warn_capture::capture_warns(|| compile(sequential));
+        let def = def.expect("顺序 MI 应降级为警告，编译继续");
         assert!(
-            matches!(err, Error::Unsupported(_)),
-            "顺序 MI 遗留写法应报错，实际: {err}"
+            matches!(def.node_by_bpmn("chain").unwrap().kind, NodeKind::UserTask(_)),
+            "chain 应编译为普通 userTask（MI 被忽略）"
         );
+        assert!(!warns.is_empty(), "顺序 MI 也应发出警告，实际: {warns:?}");
     }
 
     #[test]
-    fn rejects_legacy_candidate_and_form_attributes() {
+    fn ignores_legacy_candidate_and_form_attributes_with_warning() {
         // candidateUsers / candidateGroups / candidates / cc / formKey / formMode / formFields
-        // 全部为遗留审批属性，逐一验证显式报错。
+        // 全部为遗留审批属性：warn 并忽略，编译继续（兼容历史已发布定义重载）。
         for attr in [
             r#"flowable:candidateUsers="u1,u2""#,
             r#"flowable:candidateGroups="finance,legal""#,
@@ -189,10 +248,15 @@ mod tests {
             <endEvent id="done"/>
           </process></definitions>"#
             );
-            let err = compile(&xml).unwrap_err();
+            let (warns, def) = warn_capture::capture_warns(|| compile(&xml));
+            let def = def.expect("遗留属性应降级为警告，编译继续");
+            match &def.node_by_bpmn("t").unwrap().kind {
+                NodeKind::UserTask(ut) => assert_eq!(*ut, cmx_flow_model::UserTask {}, "遗留属性应被忽略为空结构"),
+                other => panic!("t 应为 userTask，实际 {other:?}"),
+            }
             assert!(
-                matches!(err, Error::Unsupported(_)) && err.to_string().contains("审批定义"),
-                "遗留属性应报错并指引审批定义，实际: {err}"
+                warns.iter().any(|m| m.contains("遗留审批属性") && m.contains("审批定义")),
+                "遗留属性 {attr} 应发出含审批定义指引的警告，实际: {warns:?}"
             );
         }
     }
