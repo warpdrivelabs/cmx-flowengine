@@ -116,14 +116,12 @@ print(json.dumps({
       'inherit': False, 'mode': 'SINGLE', 'assignWay': 'NONE',
       'objects': [{'kind': 'INITIATOR', 'value': ''}],
       'emptyPolicy': 'INCIDENT', 'selfApproval': 'NORMAL',
-      'form': {'formKey': 'mdm.cr.review', 'formMode': 'edit', 'formFields': []},
       'cc': []
     },
     'review': {
       'inherit': False, 'mode': 'SINGLE', 'assignWay': 'NONE',
       'objects': [{'kind': 'ROLE', 'value': 'mdm_approver'}],
       'emptyPolicy': 'INCIDENT', 'selfApproval': 'NORMAL',
-      'form': {'formKey': 'mdm.cr.review', 'formMode': 'approve', 'formFields': []},
       'cc': []
     }
   }}

@@ -1387,6 +1387,7 @@ function nodePropBodyHtml () {
 
 const UT_TABS = [
   { key: 'basic', label: '基本' },
+  { key: 'form', label: '表单' },
 ]
 
 // 打开「审批定义」工作台单例 tab（携带当前定义 key 作为 initialContext）。
@@ -1408,10 +1409,80 @@ function userTaskTabsHtml (el, b) {
     // 跳转提示条：审批对象改在【审批定义】工作台按 (流程 × 组织) 配置。
     body += `<button class="flow-approval-jump" type="button" data-open-approval-def title="打开「审批定义」工作台，按流程 × 组织配置审批对象">
       <ui5-icon name="arrow-right"></ui5-icon>
-      <span>审批对象（办理人/会签/表单/抄送）已改在【审批定义】工作台按组织配置 →</span>
+      <span>审批对象（办理人/会签/抄送）已改在【审批定义】工作台按组织配置 →</span>
     </button>`
+  } else if (state.utTab === 'form') {
+    body = formTabHtml(el, b)
   }
   return `<div class="flow-uttabs">${tabs}</div><div class="flow-utbody">${body}</div>`
+}
+
+// 「表单」页签：表单绑定是**定义级**配置（cmx:formKey/formMode/formFields 落 BPMN 属性 →
+// 编译进 IR；改动随定义重新发布生效，待办表单按实例 pin 版本走）。审批定义工作台不配表单。
+function formTabHtml (el, b) {
+  let h = field('绑定表单 (cmx:formKey)', 'formKey', getFormAttr(b, 'formKey'), '如 pay.review；办理人点开待办时渲染此表单')
+  h += `<label class="flow-field"><span>表单模式 (formMode)</span>
+    <select data-prop="formMode">
+      ${[['approve', '审批（同意/驳回）'], ['edit', '可编辑'], ['readonly', '只读']].map(([v, t]) => `<option value="${v}" ${(getFormAttr(b, 'formMode') || 'approve') === v ? 'selected' : ''}>${t}</option>`).join('')}
+    </select>
+    <div class="flow-hint">办理人打开待办时表单的打开方式。</div></label>`
+  h += field('可写字段 (formFields)', 'formFields', getFormAttr(b, 'formFields'), '逗号分隔；限制本环节可改哪些字段（可空）')
+  const fk = getFormAttr(b, 'formKey')
+  const wsId = wsNodeIdFor(state.selectedKey, el.id)
+  h += `<div class="flow-field">
+    <button class="flow-btn primary block" data-edit-ws-node ${fk ? '' : 'disabled'}>
+      <ui5-icon name="form"></ui5-icon> 编辑表单工作台</button>
+    <div class="flow-hint">${fk
+      ? `打开工作区节点对话框编辑「${esc(wsId)}」（content=业务表单/菜单、property=业务视图）；保存后自动把 formKey=<b>${esc(fk)}</b> 绑定到该工作台。`
+      : '先填「绑定表单 (cmx:formKey)」再编辑工作台。'}</div>
+  </div>`
+  return h
+}
+
+// 表单工作台的工作区节点 id：按 (定义 key, 节点 id) 确定性生成（与表单注册表 kind='workspace' 行对齐）。
+function wsNodeIdFor (defKey, nodeId) {
+  const clean = (s) => String(s || '').replace(/[^A-Za-z0-9._-]+/g, '_')
+  return `flow-form-${clean(defKey || 'def')}-${clean(nodeId || 'node')}`.slice(0, 128)
+}
+
+// 向门户 shell 派发 portal-help-action（穿透 shadow bubble 到 portal-app）。sourceEl 在门户 DOM 内。
+function dispatchPortalAction (sourceEl, detail) {
+  const ev = () => new CustomEvent('portal-help-action', { detail, bubbles: true, composed: true })
+  try { if (sourceEl?.dispatchEvent) { sourceEl.dispatchEvent(ev()); return true } } catch {}
+  try { document.dispatchEvent(ev()); return true } catch {}
+  return false
+}
+
+// 点「编辑表单工作台」：① 打开已有工作区节点对话框编辑该 workspace node（门户 shell 处理，存 nodes.json）；
+// ② 监听保存事件，把 formKey → workspaceNode 落 /api/flow/forms 注册表（kind='workspace'）。
+async function openWsNodeEditor (sourceEl) {
+  const el = state.selectedElement
+  if (!el) return
+  const fk = getFormAttr(el.businessObject, 'formKey')
+  if (!fk) { toast('请先填「绑定表单 (cmx:formKey)」'); return }
+  const wsId = wsNodeIdFor(state.selectedKey, el.id)
+  // 保存成功后自动把 formKey 绑到该工作台（一次即可；用 once 监听）。
+  const onSaved = async (e) => {
+    const savedId = e?.detail?.id
+    if (savedId && savedId !== wsId) return   // 不是本节点的工作台
+    try {
+      // 已有绑定先 GET 合并原行（只更新 workspaceNode/title），防整行 upsert 覆盖管理页
+      // 维护的 console/bizTable/pkField 等字段；查不到（data=null）或查询失败按新注册 4 字段全量。
+      let body = { formKey: fk, kind: 'workspace', workspaceNode: wsId, title: `流程表单工作台 · ${fk}` }
+      try {
+        const b = await apiJson('/api/flow/forms/detail', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ formKey: fk }) })
+        if (b && b.formKey) { const { seeded, ...rest } = b; body = { ...rest, formKey: fk, kind: 'workspace', workspaceNode: wsId, title: body.title } }
+      } catch { /* 注册表查询失败 → 按新注册，不阻断 */ }
+      await apiJson('/api/flow/forms/save', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      })
+      toast(`已绑定 formKey=${fk} → 工作台 ${wsId}`)
+    } catch (err) { toast('绑定注册表失败: ' + err.message) }
+  }
+  try { document.addEventListener('workspace-node-saved', onSaved, { once: true }) } catch {}
+  const ok = dispatchPortalAction(sourceEl, { kind: 'editWorkspaceNode', id: wsId })
+  if (!ok) { try { document.removeEventListener('workspace-node-saved', onSaved) } catch {}; toast('无法打开工作区节点对话框') }
 }
 
 // ————————————————————— 子流程变量映射（P5） —————————————————————
@@ -3199,6 +3270,10 @@ function applyPropTo (el, prop, value) {
       setFormAttr(el, 'dimKey', value === 'org' ? '' : value)
       state.bindingDialog = null; state.bindings = []
     }
+    else if (prop === 'formKey' || prop === 'formMode' || prop === 'formFields') {
+      // F2 表单绑定（定义级）：cmx:formKey / cmx:formMode / cmx:formFields 落 $attrs（前缀无关）。
+      setFormAttr(el, prop, value)
+    }
     else if (prop === 'delegate') setAttrKey(el, 'flowable:delegateExpression', value, ['flowable:delegateExpression', 'delegateExpression', 'flowable:class', 'class', 'cmx:delegate', 'delegate', 'type'])
     else if (prop === 'decisionRef') setAttrKey(el, 'flowable:decisionRef', value, ['flowable:decisionRef', 'decisionRef', 'cmx:decision', 'decision'])
     else if (prop === 'messageName') setAttrKey(el, 'cmx:message', value, ['cmx:message', 'message'])
@@ -3368,6 +3443,8 @@ function bindUserTaskTabs (root) {
   }))
   // 跳转「审批定义」工作台：审批对象（办理人/会签/表单/抄送）按 (流程 × 组织) 配置。
   root.querySelector('[data-open-approval-def]')?.addEventListener('click', () => openApprovalDefWorkbench())
+  // 表单页签：编辑表单工作台（formKey → 工作区节点注册表绑定）。
+  root.querySelector('[data-edit-ws-node]')?.addEventListener('click', (e) => openWsNodeEditor(e.currentTarget))
 }
 
 // ————————————————————— 数据/动作 —————————————————————

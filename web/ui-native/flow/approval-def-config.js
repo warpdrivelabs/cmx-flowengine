@@ -14,7 +14,9 @@
  *   NodeApproval = { inherit(缺省 true=继承上级), mode: SINGLE|ANY|PARALLEL_COUNTERSIGN|
  *     SEQUENTIAL_COUNTERSIGN, objects: [{kind, value}], assignWay: NONE(P0), collectionVar?,
  *     elementVar?, completionCondition?, emptyPolicy: INCIDENT|AUTO_PASS|ASSIGN, fallbackAssignee?,
- *     selfApproval: NORMAL|AUTO_PASS, form?, cc: [] }
+ *     selfApproval: NORMAL|AUTO_PASS, cc: [] }
+ *   （表单 formKey/formMode/formFields 不在此契约：它是定义级配置，归流程设计工作台
+ *   「表单」页签维护——cmx:* 属性随 BPMN 定义版本发布，与组织维度无关。）
  *   保存 POST /approval-defs/save {defKey, orgId, content:{nodes}, note?} —— 整体新版本+激活；
  *   保存/删除成功广播 window 事件 cmx-approval-defs-changed（列表页刷新配置列）。
  *
@@ -284,13 +286,6 @@ function normalizeForSave (cfg) {
   if (cfg.elementVar) out.elementVar = String(cfg.elementVar)
   if (cfg.completionCondition) out.completionCondition = String(cfg.completionCondition)
   if (out.emptyPolicy === 'ASSIGN' && cfg.fallbackAssignee) out.fallbackAssignee = String(cfg.fallbackAssignee)
-  if (cfg.form && (cfg.form.formKey || cfg.form.formMode || (cfg.form.formFields || []).length)) {
-    out.form = {
-      formFields: (cfg.form.formFields || []).map((s) => String(s)).filter(Boolean),
-    }
-    if (cfg.form.formKey) out.form.formKey = String(cfg.form.formKey)
-    if (cfg.form.formMode) out.form.formMode = String(cfg.form.formMode)
-  }
   return out
 }
 /** 节点配置的一行人读摘要（coverage 清单 / diff / 继承块通用）。 */
@@ -901,18 +896,8 @@ function cfgEditorHtml (cfg) {
       </div>
       <small class="apw-hint">${esc((SELFS.find((m) => m.v === cfg.selfApproval) || {}).hint || '')}</small>
     </div>
-    <div class="apw-grid2">
-      <div class="flow-field"><label>节点表单（逻辑名，live 语义）</label>
-        <input class="flow-input" data-apw-f="formKey" value="${esc((cfg.form && cfg.form.formKey) || '')}" placeholder="宿主页坐标注册表键，可空">
-      </div>
-      <div class="flow-field"><label>表单模式</label>
-        <ui5-select class="apw-sel" data-apw-f="formMode">
-          ${[['default', '缺省（approve）'], ['approve', 'approve'], ['edit', 'edit'], ['readonly', 'readonly']].map(([v, t]) => `<ui5-option value="${v}" ?selected="${((cfg.form && cfg.form.formMode) || 'default') === v}">${t}</ui5-option>`).join('')}
-        </ui5-select>
-      </div>
-    </div>
-    <div class="flow-field"><label>可写字段白名单（逗号分隔，空=不限制）</label>
-      <input class="flow-input" data-apw-f="formFields" value="${esc((cfg.form && cfg.form.formFields || []).join(', '))}" placeholder="amount, reason">
+    <div class="flow-field"><label>节点表单在【流程设计工作台】「表单」页签维护（定义级，随定义发布生效）</label>
+      <small class="apw-hint">表单绑定与组织无关，不在审批定义里配置。</small>
     </div>
     <div class="flow-field"><label>抄送（办结时按最新配置展开）</label>
       ${objectsEditorHtml(cfg.cc || [], 'cc')}
@@ -1312,9 +1297,6 @@ function bindProperty (root) {
       else if (f === 'elementVar') cfg.elementVar = el.value.trim() || null
       else if (f === 'completionCondition') cfg.completionCondition = el.value.trim() || null
       else if (f === 'fallbackAssignee') cfg.fallbackAssignee = el.value.trim() || null
-      else if (f === 'formKey') { cfg.form = cfg.form || {}; cfg.form.formKey = el.value.trim() || null }
-      else if (f === 'formMode') { cfg.form = cfg.form || {}; const v = el.value || 'default'; cfg.form.formMode = v === 'default' ? null : v }
-      else if (f === 'formFields') { cfg.form = cfg.form || {}; cfg.form.formFields = el.value.split(/[,，]/).map((s) => s.trim()).filter(Boolean) }
       if (!cfg.__touched) { cfg.__touched = true; state.localNodes[state.selId] = cfg }
       state.dirty = true
       refreshTopbar()
