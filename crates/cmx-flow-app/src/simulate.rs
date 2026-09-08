@@ -227,7 +227,7 @@ async fn walk(
                 warnings.push(format!("事件网关 {}：真机为竞速等待，模拟展示所有分支", node.bpmn_id));
                 all_edges(node)
             }
-            NodeKind::UserTask(_) => {
+            NodeKind::UserTask(ut) => {
                 // P0：办理人来自审批定义（继承解析；missing = 提交闸会拦的缺失配置）。
                 let cfg = approval.resolve_node(&def.key, &node.bpmn_id, org).await.ok().flatten();
                 let assignees = match &cfg {
@@ -248,6 +248,9 @@ async fn walk(
                     "assignees": assignees,
                     "resolvedFromOrg": cfg.as_ref().map(|rc| rc.resolved_from_org.clone()),
                     "mode": cfg.as_ref().map(|rc| rc.approval.mode),
+                    // 表单绑定是定义级事实（随 IR 走）：试跑顺带预告该环节会打开什么表单。
+                    "formKey": ut.form_key,
+                    "formMode": ut.form_mode,
                 }));
                 all_edges(node)
             }
