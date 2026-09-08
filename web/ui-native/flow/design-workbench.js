@@ -1383,27 +1383,12 @@ const UT_TABS = [
   { key: 'form', label: '表单' },
 ]
 
-// 打开「审批定义」工作台单例 tab（携带当前定义 key 作为 initialContext）。
-function openApprovalDefWorkbench () {
-  const app = document.querySelector('cmx-portal-app')
-  if (!app || typeof app.openNode !== 'function') { toast('门户外壳不可用，无法打开审批定义工作台'); return }
-  app.openNode({
-    id: 'portal.flow.approval-def-workbench-single', name: 'portal.flow.approval-def-workbench', caption: '审批定义', type: 'workspace-node',
-    workspace: { content: { caption: '审批定义', views: [{ type: 'native_pages', native_page: 'portal.flow.approval-def-workbench', view: 'content' }] } },
-  }, { initialContext: { defKey: state.selectedKey || '' } })
-}
-
 function userTaskTabsHtml (el, b) {
   const tabs = UT_TABS.map((t) => `<button class="flow-uttab ${state.utTab === t.key ? 'on' : ''}" data-uttab="${t.key}">${esc(t.label)}</button>`).join('')
   let body = ''
   if (state.utTab === 'basic') {
     body = `<div class="flow-hint" style="margin-bottom:8px">节点 id：<code>${esc(el.id)}</code>。名称在上方「名称」栏改。</div>`
     body += field('文档/说明 (documentation)', 'documentation', (b.documentation && b.documentation[0] && b.documentation[0].text) || '', '本环节办理说明（可空）')
-    // 跳转提示条：审批对象改在【审批定义】工作台按 (流程 × 组织) 配置。
-    body += `<button class="flow-approval-jump" type="button" data-open-approval-def title="打开「审批定义」工作台，按流程 × 组织配置审批对象">
-      <ui5-icon name="arrow-right"></ui5-icon>
-      <span>审批对象（办理人/会签/抄送）已改在【审批定义】工作台按组织配置 →</span>
-    </button>`
   } else if (state.utTab === 'form') {
     body = formTabHtml(el, b)
   }
@@ -3434,8 +3419,6 @@ function bindUserTaskTabs (root) {
     state.utTab = btn.dataset.uttab
     refreshProp()
   }))
-  // 跳转「审批定义」工作台：审批对象（办理人/会签/表单/抄送）按 (流程 × 组织) 配置。
-  root.querySelector('[data-open-approval-def]')?.addEventListener('click', () => openApprovalDefWorkbench())
   // 表单页签：编辑表单工作台（formKey → 工作区节点注册表绑定）。
   root.querySelector('[data-edit-ws-node]')?.addEventListener('click', (e) => openWsNodeEditor(e.currentTarget))
 }
@@ -4274,11 +4257,6 @@ function styleCss () {
   .flow-uttab.on{color:var(--brand-d);border-bottom-color:var(--brand)}
   .flow-utbody{}
   .flow-utbody input:focus{outline:none;border-color:var(--brand-line);box-shadow:0 0 0 3px var(--brand-soft)}
-  /* UserTask 基本页签的「审批定义」跳转提示条：全部走 .flow 令牌（--brand* 系 color-mix 派生自 --sap*），暗色/Neo 皮肤自动适配。 */
-  .flow-approval-jump{display:flex;align-items:center;gap:7px;width:100%;margin-top:10px;padding:8px 12px;font:inherit;font-size:12px;font-weight:600;line-height:1.5;color:var(--brand-d);text-align:left;background:var(--brand-soft);border:1px solid var(--brand-line);border-radius:8px;cursor:pointer;transition:box-shadow .13s}
-  .flow-approval-jump:hover{box-shadow:0 0 0 3px var(--brand-soft)}
-  .flow-approval-jump:focus-visible{outline:none;border-color:var(--brand);box-shadow:0 0 0 3px var(--brand-soft)}
-  .flow-approval-jump ui5-icon{width:13px;height:13px;min-width:13px;flex:none;color:var(--brand)}
   /* 子流程变量映射（P5） */
   .flow-vm-head{display:flex;justify-content:space-between;align-items:center;font-size:12px;font-weight:700;color:var(--muted);margin-bottom:6px}
   .flow-vm-row{display:flex;align-items:center;gap:5px;margin-bottom:5px}
