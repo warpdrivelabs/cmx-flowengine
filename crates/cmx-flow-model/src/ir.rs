@@ -362,37 +362,15 @@ impl NodeKind {
     }
 }
 
-/// 用户任务的静态配置（来自 BPMN，实例无关）。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct UserTask {
-    /// 任务办理人（M1 为静态字符串；M4 起可为候选人表达式，见 candidates）。
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub assignee: Option<String>,
-    /// 候选组（逗号分隔原样保留，M1 不做解析）。
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub candidate_groups: Option<String>,
-    /// 多实例配置（None = 普通单实例任务；Some = 会签/或签）。M3 新增。
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub multi_instance: Option<MultiInstance>,
-    /// 候选人来源（M4：解析后的结构化候选引用）。空 = 沿用 assignee 静态字符串（M1 老路）。
-    ///
-    /// 令牌到达时由引擎的 `AssigneeResolver` 把这些引用解析成真实用户集合：单人则直派
-    /// （写 task.assignee），多人则落候选池待认领。
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub candidates: Vec<CandidateRef>,
-    /// 抄送来源（M4.2：节点级抄送表达式）。空 = 该节点不自动抄送。
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub cc: Vec<CandidateRef>,
-    /// 绑定表单逻辑名（F2）。空 = 该环节无表单（纯审批按钮）。运行期由待办/表单宿主解析成具体页。
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub form_key: Option<String>,
-    /// 表单模式（F2）：edit | readonly | approve。空 = 默认 approve（审阅 + 意见）。
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub form_mode: Option<String>,
-    /// 本环节可写字段白名单（F2 仅透传；F4 据此限制表单可编辑区）。空 = 不限制。
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub form_fields: Vec<String>,
-}
+/// 用户任务的静态配置（P0 审批定义抽离后为**空结构**）。
+///
+/// 历史上的审批要素（assignee / candidateGroups / candidates / cc / formKey / formMode /
+/// formFields / multiInstanceLoopCharacteristics）已全部迁往「审批定义」（组织 × 流程维度，
+/// 见 [`crate::approval`]）——BPMN 节点零审批属性、不新增引用属性：绑定 = def_key + 节点
+/// bpmn_id + 组织（隐式关联）。保留空结构是为了让 `NodeKind::UserTask(_)` 的 match 臂形态
+/// 与拓扑校验保持不变（编译器检测到遗留审批属性会**显式报错**，指引改用审批定义）。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UserTask {}
 
 /// 一条候选人引用（候选人表达式的解析产物）。
 ///
@@ -426,31 +404,6 @@ pub enum CandidateKind {
     /// 发起人上级（initiatorLeader）——P0 关系型。取发起人所属组织的 leader（发起人的部门领导）。
     /// value 忽略；锚点是发起人而非实例组织。
     InitiatorLeader,
-}
-
-/// 多实例（multiInstance）静态配置——会签 / 或签的定义侧描述。
-///
-/// 对齐 BPMN `multiInstanceLoopCharacteristics`。M3 先支持 **collection 驱动**
-/// （按一个数组变量的元素个数展开），不做 loopCardinality 纯数字循环——审批场景
-/// 天然「按人展开」，collection 更贴切。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct MultiInstance {
-    /// true = 顺序（或签，逐个办理）；false = 并行（会签，齐头并进）。
-    #[serde(default)]
-    pub sequential: bool,
-    /// 集合来源变量名：其值应为 JSON 数组，数组长度 = 展开的实例数。
-    /// 对齐 Flowable `flowable:collection` / `<loopDataInputRef>`。
-    pub collection_var: String,
-    /// 每个子实例把「当前元素」写入这个变量名（对齐 Flowable `elementVariable`）。
-    /// 用于让每个办理人任务携带各自的数据（如各自的审批人对象）。
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub element_var: Option<String>,
-    /// 完成条件表达式（可空）。每次有子实例办结后求值；命中即**提前收口**剩余子实例。
-    ///
-    /// 求值时注入内置计数：`nrOfInstances` / `nrOfCompletedInstances` /
-    /// `nrOfActiveInstances`。例：`${nrOfCompletedInstances/nrOfInstances >= 0.5}`（过半）。
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub completion_condition: Option<String>,
 }
 
 /// 服务任务的静态配置。

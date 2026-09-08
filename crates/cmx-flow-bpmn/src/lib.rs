@@ -4,6 +4,9 @@
  * 对外仅暴露 `compile(xml) -> ProcessDefinition`。BPMN 作为交换格式，编译成中立 IR 后
  * 引擎不再接触 XML。M1 支持子集：startEvent / endEvent / userTask / serviceTask /
  * exclusiveGateway + 带条件 sequenceFlow；遇到未支持的活动类元素显式报错而非静默丢弃。
+ *
+ * P0 审批定义抽离后：userTask **零审批属性**——携带 assignee/candidates/cc/formKey 等
+ * 遗留属性或 multiInstanceLoopCharacteristics 一律编译显式报错（见 compiler::parse_user_task）。
  */
 
 pub mod compiler;
@@ -24,7 +27,7 @@ mod tests {
   <process id="leave_request" name="请假审批" isExecutable="true">
     <startEvent id="start" name="发起"/>
     <sequenceFlow id="f1" sourceRef="start" targetRef="review"/>
-    <userTask id="review" name="经理审批" flowable:assignee="manager"/>
+    <userTask id="review" name="经理审批"/>
     <sequenceFlow id="f2" sourceRef="review" targetRef="gw"/>
     <exclusiveGateway id="gw" name="金额判断" default="f_small"/>
     <sequenceFlow id="f_big" sourceRef="gw" targetRef="director">
@@ -32,7 +35,7 @@ mod tests {
            xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">${amount &gt; 1000}</conditionExpression>
     </sequenceFlow>
     <sequenceFlow id="f_small" sourceRef="gw" targetRef="done"/>
-    <userTask id="director" name="总监审批" flowable:assignee="director"/>
+    <userTask id="director" name="总监审批"/>
     <sequenceFlow id="f3" sourceRef="director" targetRef="done"/>
     <endEvent id="done" name="结束"/>
   </process>
@@ -43,16 +46,16 @@ mod tests {
         let def = compile(SAMPLE).expect("应能编译样例流程");
         assert_eq!(def.key, "leave_request");
         assert_eq!(def.name.as_deref(), Some("请假审批"));
-        // 6 个流程节点：start, review, gw, director, done + ... = 5 实际
+        // 5 个流程节点：start, review, gw, director, done。
         assert_eq!(def.nodes.len(), 5);
 
         // start 指向 startEvent
         assert!(matches!(def.node(def.start).kind, NodeKind::StartEvent));
 
-        // userTask review 带 assignee
+        // userTask 编译为空结构（审批配置在「审批定义」，BPMN 零审批属性）。
         let review = def.node_by_bpmn("review").unwrap();
         match &review.kind {
-            NodeKind::UserTask(ut) => assert_eq!(ut.assignee.as_deref(), Some("manager")),
+            NodeKind::UserTask(ut) => assert_eq!(*ut, cmx_flow_model::UserTask {}),
             other => panic!("review 应为 userTask，实际 {other:?}"),
         }
 
@@ -103,8 +106,8 @@ mod tests {
             <parallelGateway id="fork"/>
             <sequenceFlow id="f1" sourceRef="fork" targetRef="a"/>
             <sequenceFlow id="f2" sourceRef="fork" targetRef="b"/>
-            <userTask id="a" flowable:assignee="ua"/>
-            <userTask id="b" flowable:assignee="ub"/>
+            <userTask id="a"/>
+            <userTask id="b"/>
             <sequenceFlow id="f3" sourceRef="a" targetRef="join"/>
             <sequenceFlow id="f4" sourceRef="b" targetRef="join"/>
             <parallelGateway id="join"/>
@@ -122,14 +125,14 @@ mod tests {
     }
 
     #[test]
-    fn compiles_parallel_multi_instance_user_task() {
-        // 会签（并行多实例）：collection 用 flowable 属性，带 completionCondition。
-        let xml = r#"<definitions xmlns="http://www.omg.org/spec/BPMN/20100524/MODEL"
+    fn rejects_legacy_multi_instance_forms() {
+        // 会签（并行）/或签（顺序）两种遗留写法都必须显式报错——四态改在审批定义配置。
+        let parallel = r#"<definitions xmlns="http://www.omg.org/spec/BPMN/20100524/MODEL"
                      xmlns:flowable="http://flowable.org/bpmn">
           <process id="p" isExecutable="true">
             <startEvent id="s"/>
             <sequenceFlow id="f0" sourceRef="s" targetRef="sign"/>
-            <userTask id="sign" name="会签" flowable:assignee="${approver}">
+            <userTask id="sign" name="会签">
               <multiInstanceLoopCharacteristics isSequential="false"
                    flowable:collection="approvers" flowable:elementVariable="approver">
                 <completionCondition>${nrOfCompletedInstances/nrOfInstances &gt;= 0.5}</completionCondition>
@@ -138,66 +141,59 @@ mod tests {
             <sequenceFlow id="f1" sourceRef="sign" targetRef="e"/>
             <endEvent id="e"/>
           </process></definitions>"#;
-        let def = compile(xml).expect("会签应能编译");
-        let sign = def.node_by_bpmn("sign").unwrap();
-        match &sign.kind {
-            NodeKind::UserTask(ut) => {
-                let mi = ut.multi_instance.as_ref().expect("应识别为多实例");
-                assert!(!mi.sequential, "isSequential=false → 并行会签");
-                assert_eq!(mi.collection_var, "approvers");
-                assert_eq!(mi.element_var.as_deref(), Some("approver"));
-                assert!(
-                    mi.completion_condition
-                        .as_deref()
-                        .unwrap()
-                        .contains("nrOfCompletedInstances"),
-                    "应解析 completionCondition"
-                );
-            }
-            other => panic!("sign 应为 userTask，实际 {other:?}"),
-        }
-    }
+        let err = compile(parallel).unwrap_err();
+        assert!(
+            matches!(err, Error::Unsupported(_)) && err.to_string().contains("处理方式"),
+            "并行 MI 遗留写法应报错，实际: {err}"
+        );
 
-    #[test]
-    fn compiles_sequential_multi_instance_with_loop_data_input_ref() {
-        // 或签（顺序多实例）：collection 用 <loopDataInputRef> 子元素。
-        let xml = r#"<definitions xmlns="http://www.omg.org/spec/BPMN/20100524/MODEL"
-                     xmlns:flowable="http://flowable.org/bpmn">
+        let sequential = r#"<definitions xmlns="http://www.omg.org/spec/BPMN/20100524/MODEL">
           <process id="p" isExecutable="true">
             <startEvent id="s"/>
             <sequenceFlow id="f0" sourceRef="s" targetRef="chain"/>
             <userTask id="chain" name="或签">
               <multiInstanceLoopCharacteristics isSequential="true">
                 <loopDataInputRef>approvers</loopDataInputRef>
-                <completionCondition>${rejected == true}</completionCondition>
               </multiInstanceLoopCharacteristics>
             </userTask>
             <sequenceFlow id="f1" sourceRef="chain" targetRef="e"/>
             <endEvent id="e"/>
           </process></definitions>"#;
-        let def = compile(xml).expect("或签应能编译");
-        let chain = def.node_by_bpmn("chain").unwrap();
-        match &chain.kind {
-            NodeKind::UserTask(ut) => {
-                let mi = ut.multi_instance.as_ref().expect("应识别为多实例");
-                assert!(mi.sequential, "isSequential=true → 顺序或签");
-                assert_eq!(
-                    mi.collection_var, "approvers",
-                    "应从 loopDataInputRef 取集合"
-                );
-                assert_eq!(mi.element_var, None);
-            }
-            other => panic!("chain 应为 userTask，实际 {other:?}"),
-        }
+        let err = compile(sequential).unwrap_err();
+        assert!(
+            matches!(err, Error::Unsupported(_)),
+            "顺序 MI 遗留写法应报错，实际: {err}"
+        );
     }
 
     #[test]
-    fn plain_user_task_has_no_multi_instance() {
-        let def = compile(SAMPLE).expect("样例应能编译");
-        let review = def.node_by_bpmn("review").unwrap();
-        match &review.kind {
-            NodeKind::UserTask(ut) => assert!(ut.multi_instance.is_none(), "普通任务不应有 MI"),
-            other => panic!("review 应为 userTask，实际 {other:?}"),
+    fn rejects_legacy_candidate_and_form_attributes() {
+        // candidateUsers / candidateGroups / candidates / cc / formKey / formMode / formFields
+        // 全部为遗留审批属性，逐一验证显式报错。
+        for attr in [
+            r#"flowable:candidateUsers="u1,u2""#,
+            r#"flowable:candidateGroups="finance,legal""#,
+            r#"xmlns:cmx="http://cmx/flow" cmx:candidates="position(cfo), org(d_fin)""#,
+            r#"xmlns:cmx="http://cmx/flow" cmx:cc="user(u_boss)""#,
+            r#"xmlns:cmx="http://cmx/flow" cmx:formKey="expense_main" cmx:formMode="edit""#,
+            r#"xmlns:cmx="http://cmx/flow" cmx:formFields="amount,reason""#,
+        ] {
+            let xml = format!(
+                r#"<definitions xmlns="http://www.omg.org/spec/BPMN/20100524/MODEL"
+                     xmlns:flowable="http://flowable.org/bpmn">
+          <process id="p" isExecutable="true">
+            <startEvent id="s"/>
+            <sequenceFlow id="f0" sourceRef="s" targetRef="t"/>
+            <userTask id="t" name="审批" {attr}/>
+            <sequenceFlow id="f1" sourceRef="t" targetRef="done"/>
+            <endEvent id="done"/>
+          </process></definitions>"#
+            );
+            let err = compile(&xml).unwrap_err();
+            assert!(
+                matches!(err, Error::Unsupported(_)) && err.to_string().contains("审批定义"),
+                "遗留属性应报错并指引审批定义，实际: {err}"
+            );
         }
     }
 
@@ -209,13 +205,13 @@ mod tests {
           <process id="p" isExecutable="true">
             <startEvent id="s"/>
             <sequenceFlow id="f0" sourceRef="s" targetRef="approve"/>
-            <userTask id="approve" name="经理审批" flowable:assignee="manager"/>
+            <userTask id="approve" name="经理审批"/>
             <sequenceFlow id="f1" sourceRef="approve" targetRef="done"/>
             <boundaryEvent id="timeout" attachedToRef="approve">
               <timerEventDefinition><timeDuration>PT24H</timeDuration></timerEventDefinition>
             </boundaryEvent>
             <sequenceFlow id="f2" sourceRef="timeout" targetRef="escalate"/>
-            <userTask id="escalate" name="升级审批" flowable:assignee="director"/>
+            <userTask id="escalate" name="升级审批"/>
             <sequenceFlow id="f3" sourceRef="escalate" targetRef="done"/>
             <endEvent id="done"/>
           </process></definitions>"#;
@@ -243,13 +239,13 @@ mod tests {
           <process id="p" isExecutable="true">
             <startEvent id="s"/>
             <sequenceFlow id="f0" sourceRef="s" targetRef="approve"/>
-            <userTask id="approve" name="审批" flowable:assignee="mgr"/>
+            <userTask id="approve" name="审批"/>
             <sequenceFlow id="f1" sourceRef="approve" targetRef="done"/>
             <boundaryEvent id="remind" attachedToRef="approve" cancelActivity="false">
               <timerEventDefinition><timeDuration>PT2H</timeDuration></timerEventDefinition>
             </boundaryEvent>
             <sequenceFlow id="f2" sourceRef="remind" targetRef="notify"/>
-            <userTask id="notify" name="催办" flowable:assignee="assistant"/>
+            <userTask id="notify" name="催办"/>
             <sequenceFlow id="f3" sourceRef="notify" targetRef="done"/>
             <endEvent id="done"/>
           </process></definitions>"#;
@@ -311,70 +307,6 @@ mod tests {
             matches!(err, Error::Unsupported(_)),
             "非定时器/错误边界事件应报不支持"
         );
-    }
-
-    #[test]
-    fn compiles_candidate_expressions() {
-        use cmx_flow_model::CandidateKind;
-        // candidateUsers（User）+ candidateGroups（Role）+ 自定义 candidates（混合）。
-        let xml = r#"<definitions xmlns="http://www.omg.org/spec/BPMN/20100524/MODEL"
-                     xmlns:flowable="http://flowable.org/bpmn"
-                     xmlns:cmx="http://cmx/flow">
-          <process id="p" isExecutable="true">
-            <startEvent id="s"/>
-            <sequenceFlow id="f0" sourceRef="s" targetRef="t"/>
-            <userTask id="t" name="审批"
-                      flowable:candidateGroups="finance,legal"
-                      cmx:candidates="position(cfo), org(d_fin)"
-                      cmx:cc="user(u_boss)"/>
-            <sequenceFlow id="f1" sourceRef="t" targetRef="done"/>
-            <endEvent id="done"/>
-          </process></definitions>"#;
-        let def = compile(xml).expect("候选人表达式应能编译");
-        let t = def.node_by_bpmn("t").unwrap();
-        match &t.kind {
-            NodeKind::UserTask(ut) => {
-                // 2 个 role（finance/legal）+ 1 个 position + 1 个 org = 4 条候选。
-                assert_eq!(ut.candidates.len(), 4, "应汇总 4 条候选引用");
-                assert_eq!(
-                    ut.candidates
-                        .iter()
-                        .filter(|c| c.kind == CandidateKind::Role)
-                        .count(),
-                    2
-                );
-                assert!(
-                    ut.candidates
-                        .iter()
-                        .any(|c| c.kind == CandidateKind::Position && c.value == "cfo")
-                );
-                assert!(
-                    ut.candidates
-                        .iter()
-                        .any(|c| c.kind == CandidateKind::Org && c.value == "d_fin")
-                );
-                // 抄送：1 条 user。
-                assert_eq!(ut.cc.len(), 1);
-                assert_eq!(ut.cc[0].kind, CandidateKind::User);
-                assert_eq!(ut.cc[0].value, "u_boss");
-            }
-            other => panic!("t 应为 userTask，实际 {other:?}"),
-        }
-    }
-
-    #[test]
-    fn plain_assignee_has_no_candidates() {
-        // 纯静态 assignee（M1 老路）不产生候选引用。
-        let def = compile(SAMPLE).expect("样例应能编译");
-        let review = def.node_by_bpmn("review").unwrap();
-        match &review.kind {
-            NodeKind::UserTask(ut) => {
-                assert!(ut.candidates.is_empty(), "静态 assignee 不应有候选引用");
-                assert!(ut.cc.is_empty());
-                assert_eq!(ut.assignee.as_deref(), Some("manager"));
-            }
-            other => panic!("review 应为 userTask，实际 {other:?}"),
-        }
     }
 
     #[test]

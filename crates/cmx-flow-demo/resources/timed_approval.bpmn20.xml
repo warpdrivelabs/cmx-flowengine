@@ -21,7 +21,7 @@
     <bpmn:startEvent id="start" name="提交申请"/>
     <bpmn:sequenceFlow id="f0" sourceRef="start" targetRef="manager"/>
 
-    <bpmn:userTask id="manager" name="部门经理审批" flowable:assignee="部门经理"/>
+    <bpmn:userTask id="manager" name="部门经理审批"/>
     <bpmn:sequenceFlow id="f1" sourceRef="manager" targetRef="done"/>
 
     <!-- 非中断型：20 秒后发催办，经理任务不中断 -->
@@ -29,7 +29,7 @@
       <bpmn:timerEventDefinition><bpmn:timeDuration>PT20S</bpmn:timeDuration></bpmn:timerEventDefinition>
     </bpmn:boundaryEvent>
     <bpmn:sequenceFlow id="f2" sourceRef="remind" targetRef="notify"/>
-    <bpmn:userTask id="notify" name="发送催办通知" flowable:assignee="助理"/>
+    <bpmn:userTask id="notify" name="发送催办通知"/>
     <bpmn:sequenceFlow id="f3" sourceRef="notify" targetRef="done"/>
 
     <!-- 中断型：30 秒未办则中断经理审批，升级到总监 -->
@@ -37,7 +37,7 @@
       <bpmn:timerEventDefinition><bpmn:timeDuration>PT30S</bpmn:timeDuration></bpmn:timerEventDefinition>
     </bpmn:boundaryEvent>
     <bpmn:sequenceFlow id="f4" sourceRef="timeout" targetRef="director"/>
-    <bpmn:userTask id="director" name="总监审批（超时升级）" flowable:assignee="总监"/>
+    <bpmn:userTask id="director" name="总监审批（超时升级）"/>
     <bpmn:sequenceFlow id="f5" sourceRef="director" targetRef="done"/>
 
     <bpmn:endEvent id="done" name="审批完成"/>

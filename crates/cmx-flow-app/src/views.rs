@@ -60,17 +60,9 @@ fn node_called_element(kind: &NodeKind) -> Value {
     Value::Null
 }
 
-/// 节点若为多实例 userTask，返回其会签/或签摘要。
-fn node_multi_instance(kind: &NodeKind) -> Value {
-    if let NodeKind::UserTask(ut) = kind
-        && let Some(mi) = &ut.multi_instance
-    {
-        return json!({
-            "sequential": mi.sequential,
-            "collectionVar": mi.collection_var,
-            "completionCondition": mi.completion_condition,
-        });
-    }
+/// P0：多实例摘要下线——会签/或签已迁「审批定义」处理方式（BPMN 节点零审批属性），
+/// 字段保留恒 Null 维持前端 JSON 形状兼容。
+fn node_multi_instance(_kind: &NodeKind) -> Value {
     Value::Null
 }
 

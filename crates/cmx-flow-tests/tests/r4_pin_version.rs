@@ -57,6 +57,7 @@ impl DefinitionLoader for FakeLoader {
 #[tokio::test]
 async fn deploy_versioned_slots() {
     let mut engine = Engine::new(InMemoryStore::new());
+    cmx_flow_tests::install_dynamic_approval(&mut engine, &["task_a", "task_b", "t1", "t2", "t3", "u1", "bf_t1", "cas_t1", "extra_task", "v2_only_task", "t1_extra", "sub_t1", "sub_v2_task", "p_t1"]);
     let loader = Arc::new(FakeLoader { asks: Default::default() });
     engine.set_definition_loader(loader.clone());
 
@@ -99,6 +100,7 @@ async fn deploy_versioned_slots() {
 #[tokio::test]
 async fn lazy_loader_on_miss() {
     let mut engine = Engine::new(InMemoryStore::new());
+    cmx_flow_tests::install_dynamic_approval(&mut engine, &["task_a", "task_b", "t1", "t2", "t3", "u1", "bf_t1", "cas_t1", "extra_task", "v2_only_task", "t1_extra", "sub_t1", "sub_v2_task", "p_t1"]);
     let loader = Arc::new(FakeLoader { asks: Default::default() });
     engine.set_definition_loader(loader.clone());
 
@@ -125,7 +127,8 @@ async fn lazy_loader_on_miss() {
 /// 未命中且无 loader → DefinitionNotFound（含 key@v 详情）。
 #[tokio::test]
 async fn miss_without_loader_is_not_found() {
-    let engine = Engine::new(InMemoryStore::new());
+    let mut engine = Engine::new(InMemoryStore::new());
+    cmx_flow_tests::install_dynamic_approval(&mut engine, &["task_a", "task_b", "t1", "t2", "t3", "u1", "bf_t1", "cas_t1", "extra_task", "v2_only_task", "t1_extra", "sub_t1", "sub_v2_task", "p_t1"]);
     let err = engine
         .get_definition_versioned("nope", Some(3))
         .await
@@ -136,7 +139,8 @@ async fn miss_without_loader_is_not_found() {
 /// 裸 deploy（version=None）写 active 且清空 pinned（双槽一致不变量）。
 #[tokio::test]
 async fn bare_deploy_clears_pinned() {
-    let engine = Engine::new(InMemoryStore::new());
+    let mut engine = Engine::new(InMemoryStore::new());
+    cmx_flow_tests::install_dynamic_approval(&mut engine, &["task_a", "task_b", "t1", "t2", "t3", "u1", "bf_t1", "cas_t1", "extra_task", "v2_only_task", "t1_extra", "sub_t1", "sub_v2_task", "p_t1"]);
     engine
         .deploy_versioned(vdef(&bpmn("pin_bare", "t1"), 1), true)
         .expect("装载 v1");
@@ -163,7 +167,8 @@ async fn bare_deploy_clears_pinned() {
 async fn start_freezes_version() {
 
     // 版本化装载：pin v1。
-    let engine = Engine::new(InMemoryStore::new());
+    let mut engine = Engine::new(InMemoryStore::new());
+    cmx_flow_tests::install_dynamic_approval(&mut engine, &["task_a", "task_b", "t1", "t2", "t3", "u1", "bf_t1", "cas_t1", "extra_task", "v2_only_task", "t1_extra", "sub_t1", "sub_v2_task", "p_t1"]);
     engine
         .deploy_versioned(vdef(&bpmn("pin_start", "t1"), 1), true)
         .expect("装载 v1");
@@ -175,7 +180,8 @@ async fn start_freezes_version() {
     assert_eq!(snap.instance.definition_version, Some(1), "实例应冻结发起时版本");
 
     // 裸装载：pin=None。
-    let engine2 = Engine::new(InMemoryStore::new());
+    let mut engine2 = Engine::new(InMemoryStore::new());
+    cmx_flow_tests::install_dynamic_approval(&mut engine2, &["task_a", "task_b", "t1", "t2", "t3", "u1", "bf_t1", "cas_t1", "extra_task", "v2_only_task", "t1_extra", "sub_t1", "sub_v2_task", "p_t1"]);
     engine2
         .deploy(compile(&bpmn("pin_start2", "t1")).expect("编译"))
         .expect("裸部署");
@@ -190,7 +196,8 @@ async fn start_freezes_version() {
 /// active_definitions：每 key 恰一条 active（列表类端点用）；pin 历史版本不出现在列表。
 #[tokio::test]
 async fn active_definitions_lists_one_per_key() {
-    let engine = Engine::new(InMemoryStore::new());
+    let mut engine = Engine::new(InMemoryStore::new());
+    cmx_flow_tests::install_dynamic_approval(&mut engine, &["task_a", "task_b", "t1", "t2", "t3", "u1", "bf_t1", "cas_t1", "extra_task", "v2_only_task", "t1_extra", "sub_t1", "sub_v2_task", "p_t1"]);
     engine
         .deploy_versioned(vdef(&bpmn("pin_list", "t1"), 1), true)
         .expect("装载 v1");
@@ -317,7 +324,12 @@ mod pg {
         store.ensure_schema().await.expect("运行态建表失败");
         let svc = DefinitionService::new(PgDefinitionStore::new(db_id));
         svc.ensure_schema().await.expect("定义建表失败");
-        (Engine::new(store), svc)
+        let mut engine = Engine::new(store);
+        cmx_flow_tests::install_dynamic_approval(
+            &mut engine,
+            &["t1", "t2", "t1_extra", "v2_only_task", "sub_t1", "sub_v2_task", "p_t1", "cas_t1"],
+        );
+        (engine, svc)
     }
 
     /// 发布 + 版本化装载（promote=true），返回新版本号。

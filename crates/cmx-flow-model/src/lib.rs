@@ -11,6 +11,7 @@
  * 本 crate 不依赖任何数据库、任何 cmx-* infra，可被 wasm / 嵌入式复用。
  */
 
+pub mod approval;
 pub mod candidate;
 pub mod decision;
 pub mod duration;
@@ -28,9 +29,14 @@ pub mod variables;
 // —— 扁平化再导出，给消费方一个稳定的浅层 API —— //
 pub use error::{Error, Result};
 pub use expr::{BuiltinFn, builtin_catalog, eval_condition, eval_value, interpolate, validate_syntax};
+pub use approval::{
+    ApprovalDefContent, ApprovalMode, ApprovalResolver, AssignWay, EmptyPolicy,
+    FormConfig, NodeApproval, OrgGraph, OrgSource, ResolvedNodeApproval, SelfApproval,
+    resolve_by_ancestry,
+};
 pub use ir::{
     BoundaryError, BoundaryTimer, BusinessRule, CallActivity, CandidateKind, CandidateRef,
-    DefinitionLoader, ErrorStart, FlowNode, MessageCatch, MessageStart, MultiInstance, NodeId,
+    DefinitionLoader, ErrorStart, FlowNode, MessageCatch, MessageStart, NodeId,
     NodeKind, ProcessDefinition, SequenceFlow, ServiceTask, TimerDuration, TimerSpec, UserTask,
     VarMapping,
 };
@@ -42,9 +48,10 @@ pub use migration::{
     evaluate as evaluate_decision,
 };
 pub use runtime::{
-    AsyncJob, ActivityRecord, CcRecord, CcSummary, DeadLetterJob, DueJob, InstanceSnapshot,
+    AsyncJob, ActivityRecord, AutoPassInfo, AutoPassReason, CanceledTask,
+    CcRecord, CcSummary, DeadLetterJob, DueJob, InstanceSnapshot,
     IncidentRecord, InstanceState, InstanceSummary, MessageSubscription, MessageSubscriptionKind,
-    MiScope,
+    MiScope, TaskCanceledReason,
     ProcessInstance, Task, TaskCandidate, TaskDelegation, TimerJob, TimerJobKind, Token, TokenState,
     VarChangeRecord,
 };

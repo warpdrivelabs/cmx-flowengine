@@ -30,9 +30,10 @@ use cmx_flow_bpmn::compile;
 use cmx_flow_def::{DefinitionService, PgDefinitionStore};
 use cmx_flow_engine::{
     DelegateContext, Engine, JavaDelegate, ProcessDefinition, RuntimeStore, Variables,
+    testing::MemApprovalResolver,
 };
-use cmx_flow_model::{InstanceSnapshot, NodeKind};
-use cmx_flow_store_pg::{PgIamAssigneeResolver, PgRuntimeStore, PgSubflowRouter};
+use cmx_flow_model::candidate::parse_candidate_expr;
+use cmx_flow_model::{ApprovalDefContent, ApprovalMode, CandidateKind, InstanceSnapshot, NodeApproval, NodeKind};use cmx_flow_store_pg::{PgIamAssigneeResolver, PgRuntimeStore, PgSubflowRouter};
 
 const DB_ID: &str = "fico";
 /// IAM 所在库（候选人解析：cmx_role/cmx_user_role/cmx_position/cmx_user_position 在此库）。
@@ -133,6 +134,9 @@ async fn main() {
     engine.register_delegate("riskDelegate", RiskDelegate);
     engine.set_resolver(Arc::new(PgIamAssigneeResolver::new(IAM_DB_ID)));
     engine.set_subflow_router(Arc::new(PgSubflowRouter::new(IAM_DB_ID)));
+    // P0：审批定义装配——原 BPMN 节点审批属性已剥离，直译为内存审批定义（组织固定 org-root）。
+    // 生产形态由 flow-server 的 PgApprovalResolver 读 cmx_flow_approval_def 表（审批定义工作台）。
+    engine.set_approval_resolver(Arc::new(demo_approval_resolver()));
     tracing::info!(
         "✅ 流程定义已部署：credit / countersign / timed / candidate / subflow_main(+hq/branch 子流程)"
     );
@@ -269,6 +273,108 @@ async fn register_datasource(db_id: &str, url: &str, default: bool) {
 ///
 /// 用 df_ 前缀标识演示数据，不与真实数据冲突；`ON CONFLICT DO NOTHING` 幂等，重启无害。
 /// 用户直接借用真实 cmx_user（取前几个 id），只补角色/岗位与关联行。
+/// 演示用内存审批定义：把原 BPMN 节点上的审批配置直译为审批定义（组织固定 org-root）。
+/// 内容与剥离前的 BPMN 属性一一对应：assignee→user(x)、candidates→原表达式、
+/// 会签节点→ParallelCountersign+集合变量+完成条件（assignee="${元素变量}" 即通道 B 元素直派）。
+fn demo_approval_resolver() -> MemApprovalResolver {
+    let mut r = MemApprovalResolver::new();
+    r.set_default_primary_org("org-root");
+    r.set_ancestors(&["org-root"]);
+    // 单签直派节点。
+    let single = |exprs: &[(&str, &str)]| {
+        exprs
+            .iter()
+            .map(|(node, expr)| {
+                let mut n = NodeApproval {
+                    inherit: false,
+                    ..NodeApproval::default()
+                };
+                n.objects = parse_candidate_expr(expr, CandidateKind::User);
+                (node.to_string(), n)
+            })
+            .collect::<std::collections::BTreeMap<_, _>>()
+    };
+    let content = ApprovalDefContent {
+        nodes: single(&[
+        ("manager", "user(经理)"),
+        ("risk", "user(风控专员)"),
+        ("director", "user(行长)"),
+    ]),
+        ..ApprovalDefContent::default()
+    };
+    r.set_def("credit_approval", "org-root", content);
+
+    // 报销会签：dept_manager 单签 + finance_sign 并行会签（集合 approvers、过半即收口）。
+    let content = ApprovalDefContent {
+        nodes: [
+            (
+                "dept_manager".to_string(),
+                NodeApproval {
+                    inherit: false,
+                    objects: parse_candidate_expr("user(部门经理)", CandidateKind::User),
+                    ..NodeApproval::default()
+                },
+            ),
+            (
+                "finance_sign".to_string(),
+                NodeApproval {
+                    inherit: false,
+                    mode: ApprovalMode::ParallelCountersign,
+                    collection_var: Some("approvers".into()),
+                    element_var: Some("approver".into()),
+                    completion_condition: Some(
+                        "${nrOfCompletedInstances/nrOfInstances >= 0.5}".into(),
+                    ),
+                    ..NodeApproval::default()
+                },
+            ),
+        ]
+        .into_iter()
+        .collect(),
+        ..ApprovalDefContent::default()
+    };
+    r.set_def("expense_countersign", "org-root", content);
+
+    // 限时审批。
+    let content = ApprovalDefContent {
+        nodes: single(&[
+        ("manager", "user(部门经理)"),
+        ("notify", "user(助理)"),
+        ("director", "user(总监)"),
+    ]),
+        ..ApprovalDefContent::default()
+    };
+    r.set_def("timed_approval", "org-root", content);
+
+    // 候选人认领：关系型表达式（position/role）——由 PgIamAssigneeResolver 解析（df_ 种子数据）。
+    let content = ApprovalDefContent {
+        nodes: single(&[
+        ("manager", "position(df_mgr)"),
+        ("finance", "role(df_finance)"),
+    ]),
+        ..ApprovalDefContent::default()
+    };
+    r.set_def("candidate_approval", "org-root", content);
+
+    // 子流程主流程 + 总部/分公司财务复核。
+    let content = ApprovalDefContent {
+        nodes: single(&[("mgr", "user(部门经理)"), ("cashier", "user(出纳)")]),
+        ..ApprovalDefContent::default()
+    };
+    r.set_def("subflow_main", "org-root", content);
+    let content = ApprovalDefContent {
+        nodes: single(&[("fin1", "user(财务专员)"), ("fin2", "user(财务经理)")]),
+        ..ApprovalDefContent::default()
+    };
+    r.set_def("fin_review_hq", "org-root", content);
+    let content = ApprovalDefContent {
+        nodes: single(&[("fin", "user(分公司财务经理)")]),
+        ..ApprovalDefContent::default()
+    };
+    r.set_def("fin_review_branch", "org-root", content);
+    r
+}
+
 async fn seed_demo_iam() {
     // 取 cmx 库里真实存在的几个用户 id（借来做演示办理人；不新建用户）。
     let users = match cmx_database_pg::query_sql(
@@ -461,17 +567,8 @@ fn node_called_element(kind: &NodeKind) -> Value {
     Value::Null
 }
 
-/// 节点若为多实例 userTask，返回其会签/或签摘要（供前端标注）。
-fn node_multi_instance(kind: &NodeKind) -> Value {
-    if let NodeKind::UserTask(ut) = kind
-        && let Some(mi) = &ut.multi_instance
-    {
-        return json!({
-            "sequential": mi.sequential,
-            "collectionVar": mi.collection_var,
-            "completionCondition": mi.completion_condition,
-        });
-    }
+/// P0：多实例摘要下线——会签/或签迁「审批定义」处理方式（节点零审批属性），恒 Null。
+fn node_multi_instance(_kind: &NodeKind) -> Value {
     Value::Null
 }
 

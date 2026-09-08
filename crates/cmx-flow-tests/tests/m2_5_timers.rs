@@ -21,13 +21,13 @@ const INTERRUPTING_BPMN: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
   <process id="timed_approve" name="限时审批" isExecutable="true">
     <startEvent id="start"/>
     <sequenceFlow id="s0" sourceRef="start" targetRef="manager"/>
-    <userTask id="manager" name="经理审批" flowable:assignee="经理"/>
+    <userTask id="manager" name="经理审批"/>
     <sequenceFlow id="s1" sourceRef="manager" targetRef="done"/>
     <boundaryEvent id="timeout" attachedToRef="manager">
       <timerEventDefinition><timeDuration>PT24H</timeDuration></timerEventDefinition>
     </boundaryEvent>
     <sequenceFlow id="s2" sourceRef="timeout" targetRef="director"/>
-    <userTask id="director" name="总监审批" flowable:assignee="总监"/>
+    <userTask id="director" name="总监审批"/>
     <sequenceFlow id="s3" sourceRef="director" targetRef="done"/>
     <endEvent id="done"/>
   </process>
@@ -40,13 +40,13 @@ const NON_INTERRUPTING_BPMN: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
   <process id="remind_approve" name="催办审批" isExecutable="true">
     <startEvent id="start"/>
     <sequenceFlow id="s0" sourceRef="start" targetRef="approve"/>
-    <userTask id="approve" name="审批" flowable:assignee="审批人"/>
+    <userTask id="approve" name="审批"/>
     <sequenceFlow id="s1" sourceRef="approve" targetRef="done"/>
     <boundaryEvent id="remind" attachedToRef="approve" cancelActivity="false">
       <timerEventDefinition><timeDuration>PT2H</timeDuration></timerEventDefinition>
     </boundaryEvent>
     <sequenceFlow id="s2" sourceRef="remind" targetRef="notify"/>
-    <userTask id="notify" name="发送催办" flowable:assignee="助理"/>
+    <userTask id="notify" name="发送催办"/>
     <sequenceFlow id="s3" sourceRef="notify" targetRef="done"/>
     <endEvent id="done"/>
   </process>
@@ -61,7 +61,8 @@ fn build(bpmn: &str) -> (Engine<InMemoryStore>, InMemoryStore, TestClock) {
     let store = InMemoryStore::new();
     let clock = TestClock::new(t0());
     let def = compile(bpmn).expect("应能编译");
-    let engine = Engine::with_clock(store.clone(), Arc::new(clock.clone()));
+    let mut engine = Engine::with_clock(store.clone(), Arc::new(clock.clone()));
+    cmx_flow_tests::install_approval(&mut engine, &[("timed_approve", &[cmx_flow_tests::spec("manager", "user(经理)").mi("single", "", "", ""), cmx_flow_tests::spec("director", "user(总监)").mi("single", "", "", "")]), ("remind_approve", &[cmx_flow_tests::spec("approve", "user(审批人)").mi("single", "", "", ""), cmx_flow_tests::spec("notify", "user(助理)").mi("single", "", "", "")])]);
     engine.deploy(def).expect("部署应成功");
     (engine, store, clock)
 }
@@ -199,7 +200,8 @@ async fn timer_survives_restart_and_fires_from_store() {
     let def = compile(INTERRUPTING_BPMN).unwrap();
 
     let instance_id = {
-        let e1 = Engine::with_clock(store.clone(), Arc::new(clock.clone()));
+        let mut e1 = Engine::with_clock(store.clone(), Arc::new(clock.clone()));
+        cmx_flow_tests::install_approval(&mut e1, &[("timed_approve", &[cmx_flow_tests::spec("manager", "user(经理)").mi("single", "", "", ""), cmx_flow_tests::spec("director", "user(总监)").mi("single", "", "", "")]), ("remind_approve", &[cmx_flow_tests::spec("approve", "user(审批人)").mi("single", "", "", ""), cmx_flow_tests::spec("notify", "user(助理)").mi("single", "", "", "")])]);
         e1.deploy(def.clone()).unwrap();
         let started = e1
             .start_process("timed_approve", Variables::new(), None)
@@ -209,7 +211,8 @@ async fn timer_survives_restart_and_fires_from_store() {
     };
 
     // 「重启」：全新 Engine，同 store，同（共享）时钟。
-    let e2 = Engine::with_clock(store.clone(), Arc::new(clock.clone()));
+    let mut e2 = Engine::with_clock(store.clone(), Arc::new(clock.clone()));
+    cmx_flow_tests::install_approval(&mut e2, &[("timed_approve", &[cmx_flow_tests::spec("manager", "user(经理)").mi("single", "", "", ""), cmx_flow_tests::spec("director", "user(总监)").mi("single", "", "", "")]), ("remind_approve", &[cmx_flow_tests::spec("approve", "user(审批人)").mi("single", "", "", ""), cmx_flow_tests::spec("notify", "user(助理)").mi("single", "", "", "")])]);
     e2.deploy(def).unwrap();
 
     // 拨快超时 → 新 Engine 从库恢复作业并触发。

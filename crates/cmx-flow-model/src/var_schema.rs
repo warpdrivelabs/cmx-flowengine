@@ -71,8 +71,10 @@ impl VarType {
 /// 变量来源（设计态语义标记）：说明这个变量的值预期从哪来，驱动设计器的联动与提示。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+#[derive(Default)]
 pub enum VarSource {
     /// 手工声明（设计者直接定义）。
+    #[default]
     Manual,
     /// 由绑定表单的字段提升而来（E1 表单字段映射）。
     FormField,
@@ -84,28 +86,20 @@ pub enum VarSource {
     SubflowReturn,
 }
 
-impl Default for VarSource {
-    fn default() -> Self {
-        VarSource::Manual
-    }
-}
 
 /// 变量作用域。当前引擎变量仅实例级一层；本枚举为设计态预留任务级作用域的表达力，
 /// 运行时暂统一按实例级处理（不声明作用域即实例级），未来引擎补局部作用域时无需改 schema 格式。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+#[derive(Default)]
 pub enum VarScope {
     /// 流程实例级（默认）——全流程可见。
+    #[default]
     Instance,
     /// 任务局部级——预留，运行时暂等同实例级。
     Task,
 }
 
-impl Default for VarScope {
-    fn default() -> Self {
-        VarScope::Instance
-    }
-}
 
 /// 单条变量声明。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -309,17 +303,15 @@ impl VarSchema {
                             ),
                         });
                     }
-                    if d.var_type == VarType::Enum {
-                        if let Value::String(s) = v {
-                            if !d.enum_options.contains(s) {
+                    if d.var_type == VarType::Enum
+                        && let Value::String(s) = v
+                            && !d.enum_options.contains(s) {
                                 out.push(VarViolation {
                                     var: d.name.clone(),
                                     code: VarViolationCode::Enum,
                                     message: format!("变量 '{}' 取值 '{s}' 不在候选内", d.name),
                                 });
                             }
-                        }
-                    }
                 }
             }
         }
@@ -359,17 +351,15 @@ fn flatten_decl(d: &VarDecl, prefix: &str, top_required: bool, depth: usize, out
         }
     }
     // 数组 → 递归元素结构（prefix[].xxx）。元素是对象则展开其字段。
-    if d.var_type == VarType::Array {
-        if let Some(item) = &d.item {
-            if item.var_type == VarType::Object {
+    if d.var_type == VarType::Array
+        && let Some(item) = &d.item
+            && item.var_type == VarType::Object {
                 for f in &item.fields {
                     let child = format!("{prefix}[].{}", f.name);
                     flatten_decl(f, &child, f.required, depth + 1, out);
                 }
             }
             // 标量元素：不额外产路径（数组本身 path 已在，多实例元素变量另经 elementVariable 引用）。
-        }
-    }
 }
 
 /// 递归校验一层声明列表（同层名唯一）。`path_prefix` 用于违规定位（子字段带父路径）。
@@ -427,31 +417,28 @@ fn check_decl(d: &VarDecl, qname: &str, out: &mut Vec<VarViolation>) {
                 message: format!("变量 '{qname}' 默认值类型与声明 {} 不符", d.var_type.as_str()),
             });
         }
-        if d.var_type == VarType::Enum {
-            if let Value::String(s) = def {
-                if !d.enum_options.contains(s) {
+        if d.var_type == VarType::Enum
+            && let Value::String(s) = def
+                && !d.enum_options.contains(s) {
                     out.push(VarViolation {
                         var: qname.to_string(),
                         code: VarViolationCode::Enum,
                         message: format!("变量 '{qname}' 默认值 '{s}' 不在候选内"),
                     });
                 }
-            }
-        }
     }
     // 递归：对象字段 / 数组元素。
     if d.var_type == VarType::Object && !d.fields.is_empty() {
         check_decls(&d.fields, qname, out);
     }
-    if d.var_type == VarType::Array {
-        if let Some(item) = &d.item {
+    if d.var_type == VarType::Array
+        && let Some(item) = &d.item {
             if item.var_type == VarType::Object && !item.fields.is_empty() {
                 check_decls(&item.fields, &format!("{qname}[]"), out);
             } else {
                 check_decl(item, &format!("{qname}[]"), out);
             }
         }
-    }
 }
 
 #[cfg(test)]

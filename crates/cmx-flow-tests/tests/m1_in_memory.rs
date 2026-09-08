@@ -37,6 +37,7 @@ impl JavaDelegate for CalcDaysDelegate {
 fn build_engine() -> Engine<InMemoryStore> {
     let def = compile(LEAVE_REQUEST_BPMN).expect("样例流程应能编译");
     let mut engine = Engine::new(InMemoryStore::new());
+    cmx_flow_tests::install_approval(&mut engine, &[("leave_request", cmx_flow_tests::LEAVE_REQUEST_SPECS)]);
     engine.deploy(def).expect("部署应成功");
     engine.register_delegate("calcDaysDelegate", CalcDaysDelegate);
     engine
@@ -142,6 +143,7 @@ async fn snapshot_persists_across_reload_from_store() {
     let store = InMemoryStore::new();
     let def = compile(LEAVE_REQUEST_BPMN).unwrap();
     let mut engine = Engine::new(store.clone());
+    cmx_flow_tests::install_approval(&mut engine, &[("leave_request", cmx_flow_tests::LEAVE_REQUEST_SPECS)]);
     engine.deploy(def).unwrap();
     engine.register_delegate("calcDaysDelegate", CalcDaysDelegate);
 

@@ -21,10 +21,12 @@ use std::sync::Arc;
 use std::sync::RwLock;
 
 use cmx_flow_model::{
-    AssigneeResolver, CandidateKind, CcRecord, DecisionTable, DefinitionLoader, InstanceSnapshot,
-    InstanceState, MessageSubscription, MessageSubscriptionKind, MiScope, NodeKind,
-    ProcessDefinition, ProcessInstance, RuntimeStore, SequenceFlow, Task, TaskCandidate,
-    TaskDelegation, TimerJob, TimerJobKind, TimerSpec, Token, TokenState, UserTask, Variables,
+    AssigneeResolver, AutoPassInfo, AutoPassReason, CandidateKind, CanceledTask, CcRecord,
+    DecisionTable, DefinitionLoader, EmptyPolicy, InstanceSnapshot,
+    InstanceState, MessageSubscription, MessageSubscriptionKind, MiScope, NodeApproval, NodeKind,
+    ProcessDefinition, ProcessInstance, RuntimeStore, SelfApproval, SequenceFlow, Task,
+    TaskCanceledReason, TaskCandidate,
+    TaskDelegation, TimerJob, TimerJobKind, TimerSpec, Token, TokenState, Variables,
     decision::evaluate as evaluate_decision, expr::eval_condition,
 };
 use serde_json::{Value, json};
@@ -37,6 +39,14 @@ use crate::error::{Error, Result};
 /// 推进步数安全上限：防止定义中存在「无等待态环路」时死循环。
 const STEP_LIMIT: usize = 10_000;
 
+/// P0 防环：单次 run_to_wait 内 auto_pass 连续推进上限（环上节点全 auto_pass 场景，
+/// 超限把当前节点转 Incident 而非 StepLimit 硬错）。
+const AUTO_PASS_LIMIT: usize = 1000;
+
+/// P0：CAS 保存点（complete/reject/claim/transfer/delegate/addsign/removesign 七处）
+/// 冲突后的有限次重载重放上限；耗尽后走分类判定（幂等成功 / 已由他人办结 / 任务不存在）。
+const CAS_RETRY_LIMIT: u32 = 3;
+
 /// 一次推进后的对外结果视图。
 #[derive(Debug, Clone)]
 pub struct ExecutionResult {
@@ -46,6 +56,15 @@ pub struct ExecutionResult {
     pub state: InstanceState,
     /// 当前未办结任务视图。
     pub open_tasks: Vec<TaskView>,
+    /// 本推进段自动通过的任务（P0：auto_pass 留痕——app 层据以合成 created+completed
+    /// 事件并补写 APPROVE_AUTO 意见；引擎不持有 comment/事件表）。
+    pub auto_passed: Vec<AutoPassInfo>,
+    /// 本推进段作废的任务（P0：MI 收口/驳回否决/减签/终止/撤回统一 CANCELED 化——
+    /// app 层据以逐条发 task.canceled 事件，payload.reason 供已办细分展示）。
+    pub canceled_tasks: Vec<CanceledTask>,
+    /// true = 并发冲突重放后判定「他人已办结」的幂等成功（防双击：app 层**不再重发**
+    /// task.completed 事件）。
+    pub idempotent_replay: bool,
 }
 
 /// 任务的对外只读视图。
@@ -155,8 +174,11 @@ pub struct Engine<S: RuntimeStore> {
     /// 可注入时钟：生产 SystemClock，测试 TestClock（M2.5 定时器可测的关键）。
     clock: Arc<dyn Clock>,
     /// 候选人解析器（M4.1）：把角色/岗位/部门引用解析成真实用户。None = 未注入，
-    /// 此时含候选引用的任务退回静态 assignee（宽容降级，不阻断）。
+    /// 等价「解析为空」——走审批定义的空审批人策略（P0 起不再退静态 assignee）。
     resolver: Option<Arc<dyn AssigneeResolver>>,
+    /// 审批定义解析器（P0）：继承解析 + D1 生效组织链。None = 审批定义功能未装配
+    /// （裸测试场景）——提交闸跳过、任务创建按「配置缺失」落 Incident。
+    approval_resolver: Option<Arc<dyn cmx_flow_model::ApprovalResolver>>,
     /// 子流程路由器（M5.2）：把 callActivity 的逻辑 key + 组织解析成具体子流程 key。
     /// None = 未注入，此时 callActivity 仅支持写死的 calledElement（M5.1 行为）。
     subflow_router: Option<Arc<dyn cmx_flow_model::SubflowRouter>>,
@@ -179,6 +201,7 @@ impl<S: RuntimeStore> Engine<S> {
             definition_loader: None,
             clock,
             resolver: None,
+            approval_resolver: None,
             subflow_router: None,
         }
     }
@@ -194,14 +217,24 @@ impl<S: RuntimeStore> Engine<S> {
         self.resolver = Some(resolver);
     }
 
+    /// 注入审批定义解析器（P0）。生产接 PgApprovalResolver（app 层），测试用
+    /// `MemApprovalResolver`。未注入 = 提交闸跳过 + 任务创建按配置缺失落 Incident。
+    pub fn set_approval_resolver(
+        &mut self,
+        resolver: Arc<dyn cmx_flow_model::ApprovalResolver>,
+    ) {
+        self.approval_resolver = Some(resolver);
+    }
+
     /// 注入子流程路由器（M5.2）。生产接 PgSubflowRouter（查绑定表 + 组织继承），测试用假实现。
     pub fn set_subflow_router(&mut self, router: Arc<dyn cmx_flow_model::SubflowRouter>) {
         self.subflow_router = Some(router);
     }
 
-    /// 解析候选引用为用户 id 集合（并集去重）。无 resolver 或无引用 → 空 Vec（调用方降级）。
+    /// 解析候选引用为用户 id 集合（并集去重）。无 resolver 或无引用 → 空 Vec。
     ///
-    /// `ctx` 携带 initiator/org，供关系型候选（部门领导/发起人上级/本人）解析；非关系型忽略它。
+    /// P0 语义修正：未注入 AssigneeResolver **等价「解析为空」**（不再退静态 assignee、
+    /// 不再 warn 降级）——调用方按审批定义的 empty_policy 消费空结果。
     async fn resolve_candidates(
         &self,
         candidates: &[cmx_flow_model::CandidateRef],
@@ -213,9 +246,9 @@ impl<S: RuntimeStore> Engine<S> {
         match &self.resolver {
             Some(r) => r.resolve_all_with(candidates, ctx).await.map_err(Error::from),
             None => {
-                tracing::warn!(
+                tracing::debug!(
                     count = candidates.len(),
-                    "userTask 含候选引用但未注入 AssigneeResolver，退回静态 assignee"
+                    "未注入 AssigneeResolver，候选解析为空（走 empty_policy）"
                 );
                 Ok(Vec::new())
             }
@@ -232,57 +265,767 @@ impl<S: RuntimeStore> Engine<S> {
         cmx_flow_model::ResolveContext::new(initiator, snapshot.instance.org_id.clone())
     }
 
-    /// 展开一个多实例子实例（②）：按**当前元素**求值办理人后推入 token + task + 候选池。
+    /// 解析审批定义（继承链）。未装配 resolver → None（调用方按「配置缺失」消费）。
+    async fn resolve_approval(
+        &self,
+        def_key: &str,
+        node_bpmn: &str,
+        org: &str,
+    ) -> Result<Option<cmx_flow_model::ResolvedNodeApproval>> {
+        match &self.approval_resolver {
+            Some(ar) => {
+                ar.resolve_node(def_key, node_bpmn, org)
+                    .await
+                    .map_err(Error::ApprovalConfig)
+            }
+            None => Ok(None),
+        }
+    }
+
+    /// 把令牌 `idx` 停靠为 Incident 态 + 记 `__incident` 与跨实例台账（`reason` 带分类 tag，
+    /// 如 `config_missing:` / `resolve_empty:`——自动重试按 tag 排除 config_missing）。
+    async fn park_token_incident(
+        &self,
+        snapshot: &mut InstanceSnapshot,
+        idx: usize,
+        node_bpmn: &str,
+        reason: String,
+        now: DateTime<Utc>,
+    ) {
+        let retries = record_incident(&mut snapshot.instance.variables, node_bpmn, &reason);
+        let token_id = snapshot.tokens[idx].id.clone();
+        let tok = &mut snapshot.tokens[idx];
+        tok.state = TokenState::Incident;
+        tok.updated_at = now;
+        self.upsert_incident_aux(snapshot, node_bpmn, Some(&token_id), &reason, retries)
+            .await;
+        tracing::warn!(instance = %snapshot.instance.id, node = %node_bpmn, reason, "任务创建失败 → Incident");
+    }
+
+    /// 自动通过（P0）：建 system 已办结任务留痕 + 令牌沿唯一出边继续 + 防环计数。
     ///
-    /// 支持三种写法（共用同一元素作用域求值）：
-    ///   A 元素插值  `assignee="${product.ownerUser}"` → 直派；
-    ///   B 候选表达式插值 `candidates="role(${product.ownerRole})"` → 解析(0 兜底/1 直派/≥2 候选池)；
-    ///   C 集合即人  `assignee="${approver}"`（元素为用户 id 标量）→ 直派。
+    /// 事件/意见由 app 层依 `ExecutionResult.auto_passed` 合成补发（引擎不持有事件/意见表）。
+    /// 单次 run_to_wait 内 auto_pass 推进超过 [`AUTO_PASS_LIMIT`] → 当前节点转 Incident
+    /// （防「环上节点全 auto_pass」的无界循环）。
+    #[allow(clippy::too_many_arguments)]
+    async fn auto_pass_task(
+        &self,
+        def: &ProcessDefinition,
+        snapshot: &mut InstanceSnapshot,
+        idx: usize,
+        node_bpmn: &str,
+        node_name: &Option<String>,
+        reason: AutoPassReason,
+        resolved: Vec<String>,
+        resolved_from_org: Option<String>,
+        now: DateTime<Utc>,
+        auto_pass_count: &mut usize,
+    ) -> Result<()> {
+        *auto_pass_count += 1;
+        if *auto_pass_count > AUTO_PASS_LIMIT {
+            self.park_token_incident(
+                snapshot,
+                idx,
+                node_bpmn,
+                format!(
+                    "auto_pass_loop: 自动通过连续推进超过上限（{AUTO_PASS_LIMIT}），疑似审批配置成环"
+                ),
+                now,
+            )
+            .await;
+            return Ok(());
+        }
+        let instance_id = snapshot.instance.id.clone();
+        let task_id = Uuid::new_v4().to_string();
+        // 留痕：任务行 assignee='system' + completed=true（hi_task 归档有痕，报表可单列）。
+        snapshot.tasks.push(Task {
+            id: task_id.clone(),
+            instance_id,
+            token_id: snapshot.tokens[idx].id.clone(),
+            node_bpmn_id: node_bpmn.to_string(),
+            name: node_name.clone(),
+            assignee: Some("system".to_string()),
+            candidate_groups: None,
+            element_value: None,
+            owner_user_id: None,
+            parent_task_id: None,
+            delegation_state: None,
+            completed: true,
+            created_at: now,
+            completed_at: Some(now),
+        });
+        snapshot.pending_auto_pass.push(AutoPassInfo {
+            task_id,
+            node_bpmn_id: node_bpmn.to_string(),
+            name: node_name.clone(),
+            reason,
+            resolved,
+            resolved_from_org,
+        });
+        // 令牌沿唯一出边继续（自动通过 = 本环节完成）。
+        let node = def
+            .node_by_bpmn(node_bpmn)
+            .ok_or_else(|| Error::IllegalTokenState(format!("节点 {node_bpmn} 不在定义中")))?;
+        let target = choose_target(node_bpmn, &node.kind.clone(), &node.outgoing.clone(), &snapshot.instance.variables)?;
+        close_activity(snapshot, idx, def, now);
+        let tok = &mut snapshot.tokens[idx];
+        tok.node_bpmn_id = target;
+        tok.state = TokenState::Active;
+        tok.updated_at = now;
+        Ok(())
+    }
+
+    /// 建一个「等待办理」的常规任务（直派/候选池共用尾部）：任务行 + 候选池 + 令牌 Waiting + 边界定时器。
+    /// `resolved`/`refs` 供 ≥2 人时落候选池（1 人直派传空 refs 即可）。
+    #[allow(clippy::too_many_arguments)]
+    fn create_waiting_task(
+        snapshot: &mut InstanceSnapshot,
+        idx: usize,
+        node_bpmn: &str,
+        node_name: &Option<String>,
+        assignee: Option<String>,
+        resolved: &[String],
+        refs: &[cmx_flow_model::CandidateRef],
+        now: DateTime<Utc>,
+    ) {
+        let token_id = snapshot.tokens[idx].id.clone();
+        let instance_id = snapshot.instance.id.clone();
+        let task_id = Uuid::new_v4().to_string();
+        let candidates = build_pool(&task_id, &instance_id, resolved, refs);
+        snapshot.tasks.push(Task {
+            id: task_id,
+            instance_id,
+            token_id: token_id.clone(),
+            node_bpmn_id: node_bpmn.to_string(),
+            name: node_name.clone(),
+            assignee,
+            candidate_groups: None,
+            element_value: None,
+            owner_user_id: None,
+            parent_task_id: None,
+            delegation_state: None,
+            completed: false,
+            created_at: now,
+            completed_at: None,
+        });
+        snapshot.candidates.extend(candidates);
+        let tok = &mut snapshot.tokens[idx];
+        tok.state = TokenState::Waiting;
+        tok.updated_at = now;
+    }
+
+    /// 单签任务展开（§2.6）：解析对象 → 发起人自审（显式勾选 + 恰为发起人一人）→ 发起人剔除
+    /// （仅 Single 多候选）→ 空策略三分支 → 1 人直派 / ≥2 人候选池。
+    #[allow(clippy::too_many_arguments)]
+    async fn expand_single_task(
+        &self,
+        def: &ProcessDefinition,
+        snapshot: &mut InstanceSnapshot,
+        idx: usize,
+        node_bpmn: &str,
+        node_name: &Option<String>,
+        cfg: &NodeApproval,
+        resolved_from_org: String,
+        now: DateTime<Utc>,
+        auto_pass_count: &mut usize,
+    ) -> Result<()> {
+        let rctx = Self::resolve_ctx_of(snapshot);
+        let objects = interpolate_refs(&cfg.objects, &snapshot.instance.variables)?;
+        let mut resolved = self.resolve_candidates(&objects, &rctx).await?;
+        // 插值求值 null → 空串用户：视作「无此人」剔除（旧引擎宽容语义）。
+        resolved.retain(|u| !u.trim().is_empty());
+        let initiator = rctx.initiator.clone();
+        // 发起人自审：仅 Single 通道消费（MI 域一律保留发起人一票），且必须显式勾选。
+        if cfg.self_approval == SelfApproval::AutoPass
+            && resolved.len() == 1
+            && initiator.as_deref() == Some(resolved[0].as_str())
+        {
+            return self
+                .auto_pass_task(
+                    def,
+                    snapshot,
+                    idx,
+                    node_bpmn,
+                    node_name,
+                    AutoPassReason::SelfApproval,
+                    resolved,
+                    Some(resolved_from_org),
+                    now,
+                    auto_pass_count,
+                )
+                .await;
+        }
+        // 发起人剔除（仅 Single 场景；避免「申请人自己审自己」的死循环）。
+        if resolved.len() > 1
+            && let Some(init) = &initiator
+        {
+            resolved.retain(|u| u != init);
+        }
+        if resolved.is_empty() {
+            return match cfg.empty_policy {
+                EmptyPolicy::Incident => {
+                    self.park_token_incident(
+                        snapshot,
+                        idx,
+                        node_bpmn,
+                        format!(
+                            "resolve_empty: 节点「{node_bpmn}」审批对象解析为空（empty_policy=incident）"
+                        ),
+                        now,
+                    )
+                    .await;
+                    Ok(())
+                }
+                EmptyPolicy::AutoPass => {
+                    self.auto_pass_task(
+                        def,
+                        snapshot,
+                        idx,
+                        node_bpmn,
+                        node_name,
+                        AutoPassReason::EmptyAuto,
+                        resolved,
+                        Some(resolved_from_org),
+                        now,
+                        auto_pass_count,
+                    )
+                    .await
+                }
+                EmptyPolicy::Assign => match cfg.fallback_assignee.as_deref().map(str::trim) {
+                    Some(fb) if !fb.is_empty() => {
+                        Self::create_waiting_task(snapshot, idx, node_bpmn, node_name, Some(fb.to_string()), &[], &[], now);
+                        attach_boundary_timers(
+                            def,
+                            &mut snapshot.jobs,
+                            &snapshot.instance.id.clone(),
+                            &snapshot.tokens[idx].id.clone(),
+                            node_bpmn,
+                            &snapshot.instance.variables,
+                            now,
+                        );
+                        Ok(())
+                    }
+                    _ => {
+                        self.park_token_incident(
+                            snapshot,
+                            idx,
+                            node_bpmn,
+                            format!(
+                                "config_missing: 节点「{node_bpmn}」空审批人策略为转指定人但未配置有效兜底人"
+                            ),
+                            now,
+                        )
+                        .await;
+                        Ok(())
+                    }
+                },
+            };
+        }
+        // 1 人直派 / ≥2 人候选池待认领。
+        let assignee = if resolved.len() == 1 { Some(resolved[0].clone()) } else { None };
+        Self::create_waiting_task(snapshot, idx, node_bpmn, node_name, assignee, &resolved, &cfg.objects, now);
+        attach_boundary_timers(
+            def,
+            &mut snapshot.jobs,
+            &snapshot.instance.id.clone(),
+            &snapshot.tokens[idx].id.clone(),
+            node_bpmn,
+            &snapshot.instance.variables,
+            now,
+        );
+        Ok(())
+    }
+
+    /// MI 域展开入口（§2.5）：双通道产出 collection → 建域（含配置快照域级固化 + Any 缺省
+    /// 条件注入）→ 初始元素展开。域级空集走 empty_policy（**不静默跳过节点**）。
+    #[allow(clippy::too_many_arguments)]
+    async fn expand_mi_domain(
+        &self,
+        def: &ProcessDefinition,
+        snapshot: &mut InstanceSnapshot,
+        idx: usize,
+        node_bpmn: &str,
+        node_name: &Option<String>,
+        cfg: &NodeApproval,
+        now: DateTime<Utc>,
+        auto_pass_count: &mut usize,
+    ) -> Result<()> {
+        let rctx = Self::resolve_ctx_of(snapshot);
+        // —— 双通道：collection_var 有值 → 元素驱动（元素直派/插值）；无值 → objects 解析人集 —— //
+        let collection: Vec<Value> = match cfg.collection_var.as_deref().filter(|s| !s.is_empty()) {
+            Some(var) => {
+                let elements = read_mi_collection(&snapshot.instance.variables, var, node_bpmn)?;
+                if elements.is_empty() {
+                    return self
+                        .domain_empty_policy(def, snapshot, idx, node_bpmn, node_name, cfg, now, auto_pass_count)
+                        .await;
+                }
+                elements
+            }
+            None => {
+                let objects = interpolate_refs(&cfg.objects, &snapshot.instance.variables)?;
+                let users = self.resolve_candidates(&objects, &rctx).await?;
+                if users.is_empty() {
+                    return self
+                        .domain_empty_policy(def, snapshot, idx, node_bpmn, node_name, cfg, now, auto_pass_count)
+                        .await;
+                }
+                users.into_iter().map(Value::String).collect()
+            }
+        };
+        let total = collection.len();
+        // 移除到达令牌：子实例用全新令牌承载，语义更清晰。
+        snapshot.tokens.remove(idx);
+        let sequential = cfg.mode == cmx_flow_model::ApprovalMode::SequentialCountersign;
+        // 缺省条件注入点（唯一）：Any 且未显式配置 → 首成收口（或签语义）。其余 mode 原样。
+        let completion_condition = cfg.completion_condition.clone().or_else(|| {
+            (cfg.mode == cmx_flow_model::ApprovalMode::Any)
+                .then(|| "nrOfCompletedInstances >= 1".to_string())
+        });
+        let scope = MiScope {
+            id: Uuid::new_v4().to_string(),
+            instance_id: snapshot.instance.id.clone(),
+            node_bpmn_id: node_bpmn.to_string(),
+            sequential,
+            total,
+            completed: 0,
+            next_index: 0,
+            collection: collection.clone(),
+            element_var: cfg.element_var.clone(),
+            completion_condition,
+            finished: false,
+            // 域级固化：串行懒展开从此取配置，不回查（中途改配置/删除不影响在途域）。
+            approval: Some(serde_json::to_value(cfg).map_err(ser_snap_err)?),
+        };
+        snapshot.mi_scopes.push(scope);
+        self.expand_scope_elements(def, snapshot, node_bpmn, node_name, cfg, now, auto_pass_count)
+            .await
+    }
+
+    /// 域级空集口径（§2.5 v5）：人集/集合为空按 empty_policy 域级消费，域不建、节点不静默跳过。
+    #[allow(clippy::too_many_arguments)]
+    async fn domain_empty_policy(
+        &self,
+        def: &ProcessDefinition,
+        snapshot: &mut InstanceSnapshot,
+        idx: usize,
+        node_bpmn: &str,
+        node_name: &Option<String>,
+        cfg: &NodeApproval,
+        now: DateTime<Utc>,
+        auto_pass_count: &mut usize,
+    ) -> Result<()> {
+        match cfg.empty_policy {
+            EmptyPolicy::Incident => {
+                self.park_token_incident(
+                    snapshot,
+                    idx,
+                    node_bpmn,
+                    format!(
+                        "resolve_empty: 节点「{node_bpmn}」审批域解析为空（人集为空或集合变量缺失/空，empty_policy=incident）"
+                    ),
+                    now,
+                )
+                .await;
+                Ok(())
+            }
+            EmptyPolicy::AutoPass => {
+                self.auto_pass_task(
+                    def,
+                    snapshot,
+                    idx,
+                    node_bpmn,
+                    node_name,
+                    AutoPassReason::EmptyAuto,
+                    Vec::new(),
+                    None,
+                    now,
+                    auto_pass_count,
+                )
+                .await
+            }
+            EmptyPolicy::Assign => match cfg.fallback_assignee.as_deref().map(str::trim) {
+                Some(fb) if !fb.is_empty() => {
+                    Self::create_waiting_task(snapshot, idx, node_bpmn, node_name, Some(fb.to_string()), &[], &[], now);
+                    attach_boundary_timers(
+                        def,
+                        &mut snapshot.jobs,
+                        &snapshot.instance.id.clone(),
+                        &snapshot.tokens[idx].id.clone(),
+                        node_bpmn,
+                        &snapshot.instance.variables,
+                        now,
+                    );
+                    Ok(())
+                }
+                _ => {
+                    self.park_token_incident(
+                        snapshot,
+                        idx,
+                        node_bpmn,
+                        format!(
+                            "config_missing: 节点「{node_bpmn}」空审批人策略为转指定人但未配置有效兜底人"
+                        ),
+                        now,
+                    )
+                    .await;
+                    Ok(())
+                }
+            },
+        }
+    }
+
+    /// 已有未收口域时令牌重达节点的展开恢复：串行懒展开继续 / 元素级 Incident 重试 /
+    /// 并行域中断续展开。配置从域快照取（域级固化），驱动令牌消耗或重新停靠。
+    #[allow(clippy::too_many_arguments)]
+    async fn resume_mi_expansion(
+        &self,
+        def: &ProcessDefinition,
+        snapshot: &mut InstanceSnapshot,
+        idx: usize,
+        node_bpmn: &str,
+        node_name: &Option<String>,
+        now: DateTime<Utc>,
+        auto_pass_count: &mut usize,
+    ) -> Result<()> {
+        let cfg: NodeApproval = {
+            let scope = snapshot
+                .mi_scopes
+                .iter()
+                .find(|s| s.node_bpmn_id == node_bpmn && !s.finished);
+            let Some(raw) = scope.and_then(|s| s.approval.as_ref()) else {
+                return Err(Error::MultiInstance(format!(
+                    "节点 {node_bpmn} 的在途审批域缺配置快照（存量域不支持恢复，请管理员跳转处理）"
+                )));
+            };
+            serde_json::from_value(raw.clone()).map_err(ser_snap_err)?
+        };
+        // 并行域恢复：把 next_index 回拨到「首个未展开元素」；串行域保持 next_index 语义。
+        // next_index == total（全部展开完，仅等办结）→ 本令牌属 stray（域暂停恢复时域已展开完）：
+        // 直接 Ended 消耗，防重复展开。
+        let scope = snapshot
+            .mi_scopes
+            .iter()
+            .find(|s| s.node_bpmn_id == node_bpmn && !s.finished)
+            .ok_or_else(|| Error::MultiInstance(format!("节点 {node_bpmn} 无活动多实例域")))?;
+        if scope.next_index >= scope.total {
+            let tok = &mut snapshot.tokens[idx];
+            tok.state = TokenState::Ended;
+            tok.updated_at = now;
+            return Ok(());
+        }
+        // 消耗驱动令牌后继续展开（展开元素自带新令牌；再次失败则停靠新 Incident 令牌）。
+        snapshot.tokens.remove(idx);
+        if !scope.sequential {
+            // 并行：把 next_index 之前的元素全部视为已展开——但 completed 计数只在 Auto 时加，
+            // 这里无法区分「已展开在等」与「未展开」。并行域中断恢复按「续展剩余」处理：
+            // next_index 即首个未展开元素（中断时未递增），逐个续展到收口/全部展开。
+            self.expand_scope_elements(def, snapshot, node_bpmn, node_name, &cfg, now, auto_pass_count)
+                .await
+        } else {
+            self.expand_serial_next(def, snapshot, node_bpmn, node_name, &cfg, now, auto_pass_count)
+                .await
+        }
+    }
+
+    /// 展开域元素：并行模式从 next_index 连续展开到收口/全部展开；串行模式展开下一个
+    /// （Auto 连续推进，Created 即止等办结）。元素级 Incident → 域暂停（停靠 Incident 令牌）。
+    #[allow(clippy::too_many_arguments)]
+    async fn expand_scope_elements(
+        &self,
+        def: &ProcessDefinition,
+        snapshot: &mut InstanceSnapshot,
+        node_bpmn: &str,
+        node_name: &Option<String>,
+        cfg: &NodeApproval,
+        now: DateTime<Utc>,
+        auto_pass_count: &mut usize,
+    ) -> Result<()> {
+        let sequential = snapshot
+            .mi_scopes
+            .iter()
+            .find(|s| s.node_bpmn_id == node_bpmn && !s.finished)
+            .map(|s| s.sequential)
+            .unwrap_or(false);
+        if sequential {
+            return self
+                .expand_serial_next(def, snapshot, node_bpmn, node_name, cfg, now, auto_pass_count)
+                .await;
+        }
+        // —— 并行：逐元素展开；Auto 连累计与收口评估；Incident → 整域暂停 —— //
+        loop {
+            let (element, index) = {
+                let scope = snapshot
+                    .mi_scopes
+                    .iter()
+                    .find(|s| s.node_bpmn_id == node_bpmn && !s.finished)
+                    .ok_or_else(|| Error::MultiInstance(format!("节点 {node_bpmn} 无活动多实例域")))?;
+                if scope.next_index >= scope.total {
+                    break; // 全部展开。
+                }
+                (scope.collection[scope.next_index].clone(), scope.next_index)
+            };
+            match self
+                .expand_mi_element(snapshot, node_bpmn, node_name, cfg, element, index, now, auto_pass_count)
+                .await?
+            {
+                ElementOutcome::Created => {
+                    let scope = snapshot
+                        .mi_scopes
+                        .iter_mut()
+                        .find(|s| s.node_bpmn_id == node_bpmn && !s.finished)
+                        .expect("域刚查过不应消失");
+                    scope.next_index += 1;
+                }
+                ElementOutcome::Auto => {
+                    let hit = {
+                        let scope = snapshot
+                            .mi_scopes
+                            .iter_mut()
+                            .find(|s| s.node_bpmn_id == node_bpmn && !s.finished)
+                            .expect("域刚查过不应消失");
+                        scope.next_index += 1;
+                        scope.completed += 1;
+                        scope_condition_hit(scope, &snapshot.instance.variables)?
+                    };
+                    if hit {
+                        finish_mi_scope(def, snapshot, node_bpmn, now)?;
+                        break;
+                    }
+                }
+                ElementOutcome::Aborted(reason) => {
+                    // 域暂停：保留 scope（next_index 不动，重试续展），停靠 Incident 令牌。
+                    self.park_paused_domain_token(snapshot, node_bpmn, &reason, now)
+                        .await;
+                    break;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// 串行域展开下一个元素（complete_mi_task 懒展开与恢复共用）：Created 即止；
+    /// Auto 连续推进（计 Completed + 收口评估，收口即 finish）；Incident 停靠暂停。
+    #[allow(clippy::too_many_arguments)]
+    async fn expand_serial_next(
+        &self,
+        def: &ProcessDefinition,
+        snapshot: &mut InstanceSnapshot,
+        node_bpmn: &str,
+        node_name: &Option<String>,
+        cfg: &NodeApproval,
+        now: DateTime<Utc>,
+        auto_pass_count: &mut usize,
+    ) -> Result<()> {
+        loop {
+            let (element, index) = {
+                let scope = snapshot
+                    .mi_scopes
+                    .iter()
+                    .find(|s| s.node_bpmn_id == node_bpmn && !s.finished)
+                    .ok_or_else(|| Error::MultiInstance(format!("节点 {node_bpmn} 无活动多实例域")))?;
+                if scope.next_index >= scope.total {
+                    break; // 无可展开元素（等真实办结驱动收口）。
+                }
+                (scope.collection[scope.next_index].clone(), scope.next_index)
+            };
+            match self
+                .expand_mi_element(snapshot, node_bpmn, node_name, cfg, element, index, now, auto_pass_count)
+                .await?
+            {
+                ElementOutcome::Created => {
+                    let scope = snapshot
+                        .mi_scopes
+                        .iter_mut()
+                        .find(|s| s.node_bpmn_id == node_bpmn && !s.finished)
+                        .expect("域刚查过不应消失");
+                    scope.next_index += 1;
+                    break; // 等该元素真实办结后再续。
+                }
+                ElementOutcome::Auto => {
+                    let hit = {
+                        let scope = snapshot
+                            .mi_scopes
+                            .iter_mut()
+                            .find(|s| s.node_bpmn_id == node_bpmn && !s.finished)
+                            .expect("域刚查过不应消失");
+                        scope.next_index += 1;
+                        scope.completed += 1;
+                        scope_condition_hit(scope, &snapshot.instance.variables)?
+                    };
+                    if hit {
+                        finish_mi_scope(def, snapshot, node_bpmn, now)?;
+                        break;
+                    }
+                }
+                ElementOutcome::Aborted(reason) => {
+                    self.park_paused_domain_token(snapshot, node_bpmn, &reason, now)
+                        .await;
+                    break;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// 元素级 Incident 域暂停：保留未收口域，停靠一个 Incident 令牌在节点上（retry_incident
+    /// → Active 重达 → resume_mi_expansion 从 next_index 续展）。
+    async fn park_paused_domain_token(
+        &self,
+        snapshot: &mut InstanceSnapshot,
+        node_bpmn: &str,
+        reason: &str,
+        now: DateTime<Utc>,
+    ) {
+        let token_id = Uuid::new_v4().to_string();
+        snapshot.tokens.push(Token {
+            id: token_id.clone(),
+            instance_id: snapshot.instance.id.clone(),
+            node_bpmn_id: node_bpmn.to_string(),
+            state: TokenState::Incident,
+            parent_id: None,
+            created_at: now,
+            updated_at: now,
+        });
+        let idx = snapshot.tokens.len() - 1;
+        self.park_token_incident(snapshot, idx, node_bpmn, reason.to_string(), now)
+            .await;
+    }
+
+    /// 展开一个多实例子实例（§2.5 元素级）：产出该元素的办理人并落任务。
     ///
-    /// 求值作用域 = 实例变量 + `elementVariable`(当前元素) + `loopCounter`(下标)。
-    /// 借用纪律：先克隆出 scope/rctx/refs（owned）再 await 解析，await 期间不持 snapshot 读借用。
+    /// 三通道（共用元素作用域 = 实例变量 + `elementVariable` + `loopCounter`）：
+    ///   A objects 驱动：元素即解析人（域创建时已固化进 collection）→ 元素直派；
+    ///   B 元素驱动-直派：collection_var 有值且 objects 空，元素值本身即用户 id → 直派；
+    ///   C 元素驱动-插值：objects 逐条 `${item.xxx}` 插值后解析（0 兜底元素级 empty_policy /
+    ///     1 直派 / ≥2 候选池）。
+    ///
+    /// 返回 [`ElementOutcome`]：Created（等待办理）/ Auto（元素级自动通过，任务行留痕、
+    /// 调用方计 completed 并评估收口）/ Aborted（元素级 Incident，域暂停）。
+    #[allow(clippy::too_many_arguments)]
     async fn expand_mi_element(
         &self,
         snapshot: &mut InstanceSnapshot,
         node_bpmn: &str,
         node_name: &Option<String>,
-        ut: &UserTask,
+        cfg: &NodeApproval,
         element: Value,
         index: usize,
         now: DateTime<Utc>,
-    ) -> Result<()> {
-        // 1) 元素作用域：实例变量 + 元素变量 + loopCounter。
-        let mut scope = snapshot.instance.variables.clone();
-        if let Some(ev) = ut.multi_instance.as_ref().and_then(|mi| mi.element_var.as_ref()) {
-            scope.set(ev.clone(), element.clone());
-        }
-        scope.set("loopCounter", json!(index));
-        // 2) 解析上下文（读快照，得 owned）。
-        let rctx = Self::resolve_ctx_of(snapshot);
-        // 3) 插值静态 assignee（无 ${} 原样；求值空/无 assignee → None，视作「无此人」）。
-        let static_assignee = match &ut.assignee {
-            Some(a) => {
-                let s = cmx_flow_model::interpolate(a, &scope).map_err(Error::from)?;
-                if s.is_empty() { None } else { Some(s) }
-            }
-            None => None,
-        };
-        // 4) 逐条插值候选人 refs 的 value。
-        let mut refs: Vec<cmx_flow_model::CandidateRef> = Vec::with_capacity(ut.candidates.len());
-        for r in &ut.candidates {
-            refs.push(cmx_flow_model::CandidateRef {
-                kind: r.kind,
-                value: cmx_flow_model::interpolate(&r.value, &scope).map_err(Error::from)?,
-            });
-        }
-        // 5) 解析候选人（async；此刻不借 snapshot）。
-        let resolved = self.resolve_candidates(&refs, &rctx).await?;
-        // 6) 决定分派（0 兜底静态 assignee / 1 直派 / ≥2 候选池）。
-        let task_id = Uuid::new_v4().to_string();
+        auto_pass_count: &mut usize,
+    ) -> Result<ElementOutcome> {
         let instance_id = snapshot.instance.id.clone();
-        let (assignee, candidates) =
-            decide_assignment(&task_id, &instance_id, &refs, &resolved, static_assignee);
-        // 7) 改 snapshot：push token + task + 候选池。
+        let element_direct = match &cfg.collection_var {
+            // 元素驱动且 objects 空 → 元素值即用户 id（通道 B）；objects 非空 → 走插值（通道 C）。
+            Some(var) if !var.trim().is_empty() => cfg.objects.is_empty(),
+            // objects 驱动（通道 A）：元素即解析人，直派。
+            _ => true,
+        };
+        // 元素作用域（owned，await 期间不持 snapshot 借用）。
+        let mut scope_vars = snapshot.instance.variables.clone();
+        if let Some(ev) = &cfg.element_var {
+            scope_vars.set(ev.clone(), element.clone());
+        }
+        scope_vars.set("loopCounter", json!(index));
+        let users: Vec<String> = if element_direct {
+            let uid = match &element {
+                Value::String(s) => s.clone(),
+                other => other.to_string(),
+            };
+            if uid.trim().is_empty() {
+                Vec::new()
+            } else {
+                vec![uid]
+            }
+        } else {
+            // 通道 C：objects 逐条插值后解析。
+            let mut refs: Vec<cmx_flow_model::CandidateRef> = Vec::with_capacity(cfg.objects.len());
+            for r in &cfg.objects {
+                refs.push(cmx_flow_model::CandidateRef {
+                    kind: r.kind,
+                    value: cmx_flow_model::interpolate(&r.value, &scope_vars).map_err(Error::from)?,
+                });
+            }
+            let rctx = Self::resolve_ctx_of(snapshot);
+            let mut resolved = self.resolve_candidates(&refs, &rctx).await?;
+            // 插值求值 null → 空串用户：视作「无此人」剔除（旧引擎宽容语义），全空走 empty_policy。
+            resolved.retain(|u| !u.trim().is_empty());
+            resolved
+        };
+        if users.is_empty() {
+            // —— 元素级 empty_policy 消费（v5 口径）—— //
+            return match cfg.empty_policy {
+                EmptyPolicy::AutoPass => {
+                    let task_id = Uuid::new_v4().to_string();
+                    snapshot.tasks.push(Task {
+                        id: task_id.clone(),
+                        instance_id,
+                        token_id: String::new(),
+                        node_bpmn_id: node_bpmn.to_string(),
+                        name: node_name.clone(),
+                        assignee: Some("system".to_string()),
+                        candidate_groups: None,
+                        element_value: Some(element),
+                        owner_user_id: None,
+                        parent_task_id: None,
+                        delegation_state: None,
+                        completed: true,
+                        created_at: now,
+                        completed_at: Some(now),
+                    });
+                    *auto_pass_count += 1;
+                    snapshot.pending_auto_pass.push(AutoPassInfo {
+                        task_id,
+                        node_bpmn_id: node_bpmn.to_string(),
+                        name: node_name.clone(),
+                        reason: AutoPassReason::EmptyAuto,
+                        resolved: Vec::new(),
+                        resolved_from_org: None,
+                    });
+                    Ok(ElementOutcome::Auto)
+                }
+                EmptyPolicy::Assign => match cfg.fallback_assignee.as_deref().map(str::trim) {
+                    Some(fb) if !fb.is_empty() => {
+                        Self::push_mi_task(
+                            snapshot,
+                            node_bpmn,
+                            node_name,
+                            Some(fb.to_string()),
+                            &[],
+                            &[],
+                            element,
+                            now,
+                        );
+                        Ok(ElementOutcome::Created)
+                    }
+                    _ => Ok(ElementOutcome::Aborted(format!(
+                        "config_missing: 节点「{node_bpmn}」元素级转指定人但未配置有效兜底人"
+                    ))),
+                },
+                EmptyPolicy::Incident => Ok(ElementOutcome::Aborted(format!(
+                    "resolve_empty: 节点「{node_bpmn}」元素 {index} 解析 0 人（empty_policy=incident，域暂停）"
+                ))),
+            };
+        }
+        // 1 人直派 / ≥2 人候选池。
+        let assignee = if users.len() == 1 { Some(users[0].clone()) } else { None };
+        Self::push_mi_task(snapshot, node_bpmn, node_name, assignee, &users, &cfg.objects, element, now);
+        Ok(ElementOutcome::Created)
+    }
+
+    /// 推入一个 MI 子任务 + 承载令牌（等待办理）。
+    #[allow(clippy::too_many_arguments)]
+    fn push_mi_task(
+        snapshot: &mut InstanceSnapshot,
+        node_bpmn: &str,
+        node_name: &Option<String>,
+        assignee: Option<String>,
+        resolved: &[String],
+        refs: &[cmx_flow_model::CandidateRef],
+        element: Value,
+        now: DateTime<Utc>,
+    ) {
+        let instance_id = snapshot.instance.id.clone();
         let token_id = Uuid::new_v4().to_string();
         snapshot.tokens.push(Token {
             id: token_id.clone(),
@@ -293,6 +1036,8 @@ impl<S: RuntimeStore> Engine<S> {
             created_at: now,
             updated_at: now,
         });
+        let task_id = Uuid::new_v4().to_string();
+        let candidates = build_pool(&task_id, &instance_id, resolved, refs);
         snapshot.tasks.push(Task {
             id: task_id,
             instance_id,
@@ -300,7 +1045,7 @@ impl<S: RuntimeStore> Engine<S> {
             node_bpmn_id: node_bpmn.to_string(),
             name: node_name.clone(),
             assignee,
-            candidate_groups: ut.candidate_groups.clone(),
+            candidate_groups: None,
             element_value: Some(element),
             owner_user_id: None,
             parent_task_id: None,
@@ -310,7 +1055,6 @@ impl<S: RuntimeStore> Engine<S> {
             completed_at: None,
         });
         snapshot.candidates.extend(candidates);
-        Ok(())
     }
 
     /// 部署一份流程定义（**裸装载**，version 须为 None——compile 产物天然如此）。会做 M1
@@ -720,11 +1464,18 @@ pub async fn start_by_message(
 
     /// 启动一个流程实例（完整上下文形态；原 9 参 start_process_inner 收拢为 StartContext）。
     pub async fn start_process_ctx(&self, ctx: StartContext) -> Result<ExecutionResult> {
-        let snap = self.start_process_inner(ctx).await?;
+        let mut snap = self.start_process_inner(ctx).await?;
+        // pending_auto_pass/pending_canceled 是本轮推进的事件载荷（store 落库时剥离，
+        // load 回来必为空）——保存前抓取，最终结果构造时回填。
+        let auto_passed = std::mem::take(&mut snap.pending_auto_pass);
+        let canceled_tasks = std::mem::take(&mut snap.pending_canceled);
         // 若起始段就走到 callActivity，挂起了 WaitingSubflow 令牌，启动其子实例。
         let snap = self.launch_subflows_for(&snap.instance.id).await?;
         self.flush_pending(&snap).await;
-        Ok(Self::result_of(&snap))
+        let mut result = Self::result_of(&snap);
+        result.auto_passed = auto_passed;
+        result.canceled_tasks = canceled_tasks;
+        Ok(result)
     }
 
     /// 启动实例（可指定组织与父实例链接）。顶层实例 parent 为 None；子流程由 callActivity
@@ -745,7 +1496,7 @@ pub async fn start_by_message(
 
         // ⑤：按 var_schema 物化默认值 + 软校验（仅当声明了 schema）。运行核不看 schema，
         // 校验只在此发起边界做——strict 拒绝、lenient 仅 warn、off 跳过。
-        let variables = match &def.var_schema {
+        let mut variables = match &def.var_schema {
             Some(schema) if !schema.is_empty() => {
                 let filled = schema.materialize_defaults(&variables);
                 let policy = def.var_validation.as_deref().unwrap_or("lenient");
@@ -772,10 +1523,64 @@ pub async fn start_by_message(
         let instance_id = Uuid::new_v4().to_string();
         let start_bpmn = def.node(def.start).bpmn_id.clone();
 
-        // 维度上下文：以传入 dimensions 为基，org_id 存在但 dimensions 未含 "org" 时补进（兼容投影）。
+        // —— 审批定义提交闸（P0，D3：每次实例创建统一过闸）—— //
+        // 按 D1 口径取生效组织（链封装在 resolver 实现内：param → 发起人主属，两级；无默认
+        // 组织兜底，链尽 400 要求显式传 orgId），
+        // 对该定义**全部 userTask 节点**逐个继承解析（含扁平化子流程节点；条件分支未走到的
+        // 节点一并校验）。任一缺失 → ApprovalGateMissing（主流程/消息启动 400 列全；callActivity
+        // 拉起由 launch_one_subflow 转 mark_subflow_incident）。闸通过后**生效组织回写**
+        // instance.org_id（create_snapshot 前落字段、随首存同事务），__orgSource 留痕（D7）。
+        let mut org_id = org_id;
         let mut dimensions = dimensions;
-        if let Some(o) = &org_id {
-            dimensions.entry(cmx_flow_model::DIM_ORG.to_string()).or_insert_with(|| o.clone());
+        match &self.approval_resolver {
+            Some(ar) => {
+                let initiator = variables
+                    .get("initiator")
+                    .and_then(|v| v.as_str().map(|s| s.to_string()));
+                let (org, org_source) = ar
+                    .effective_org(org_id.as_deref(), initiator.as_deref())
+                    .await
+                    .map_err(Error::ApprovalConfig)?;
+                let mut missing: Vec<String> = Vec::new();
+                for node in &def.nodes {
+                    if !matches!(node.kind, NodeKind::UserTask(_)) {
+                        continue;
+                    }
+                    let hit = ar
+                        .resolve_node(&def.key, &node.bpmn_id, &org)
+                        .await
+                        .map_err(Error::ApprovalConfig)?;
+                    if hit.is_none() {
+                        missing.push(match &node.name {
+                            Some(n) => format!("{}({})", node.bpmn_id, n),
+                            None => node.bpmn_id.clone(),
+                        });
+                    }
+                }
+                if !missing.is_empty() {
+                    return Err(Error::ApprovalGateMissing {
+                        org,
+                        def_key: def.key.clone(),
+                        nodes: missing.join("、"),
+                    });
+                }
+                // 闸通过：生效组织回写 + 留痕（org_source = param/primary/default）。
+                // dims["org"] 为 RD0 路由维度投影：仅当调用方未显式提供时才投影生效组织——
+                // 显式值是维度上下文（可能 ≠ 生效组织，如按组织字典路由），不得覆盖。
+                dimensions
+                    .entry(cmx_flow_model::DIM_ORG.to_string())
+                    .or_insert_with(|| org.clone());
+                let mut vars = variables;
+                vars.set("__orgSource", json!(org_source.as_str()));
+                variables = vars;
+                org_id = Some(org);
+            }
+            None => {
+                // 审批定义未装配（裸测试/嵌入）：闸跳过，仅维持 org 维度兼容投影。
+                if let Some(o) = &org_id {
+                    dimensions.entry(cmx_flow_model::DIM_ORG.to_string()).or_insert_with(|| o.clone());
+                }
+            }
         }
 
         let instance = ProcessInstance {
@@ -822,6 +1627,8 @@ pub async fn start_by_message(
             pending_subs: Vec::new(),
             pending_activities: Vec::new(),
             pending_var_changes: Vec::new(),
+            pending_auto_pass: Vec::new(),
+            pending_canceled: Vec::new(),
         };
 
         self.run_to_wait(&def, &mut snapshot, now).await?;
@@ -984,7 +1791,10 @@ pub async fn start_by_message(
         // 输入变量映射：主 → 子。空映射 = 全量传递。
         let child_vars = map_vars(&parent_snap.instance.variables, &ca.input_vars, true);
 
-        let child_snap = self
+        // P0 提交闸（D3 边界）：callActivity 拉起时刻子实例同样过闸——发生在运行中、无法回执
+        // 原发起人，闸失败 → 走既有 subflow Incident 通路（令牌 Incident + 台账 + ops-console
+        // 可见；retry-incident 重试会重新过闸）。SubflowRouter 路由失败已在上方照常处理，不混淆。
+        let child_snap = match self
             .start_process_inner(StartContext {
                 definition_key: sub_key,
                 variables: child_vars,
@@ -998,7 +1808,17 @@ pub async fn start_by_message(
                 parent_token_id: Some(parent_token_id.to_string()),
                 parent_node_bpmn_id: Some(node_bpmn.to_string()),
             })
-            .await?;
+            .await
+        {
+            Ok(snap) => snap,
+            Err(e @ Error::ApprovalGateMissing { .. }) | Err(e @ Error::ApprovalConfig(_)) => {
+                let reason = format!("子流程提交闸未过（callActivity {node_bpmn}）：{e}");
+                return self
+                    .mark_subflow_incident(&parent_snap.instance.id, node_bpmn, &reason)
+                    .await;
+            }
+            Err(e) => return Err(e),
+        };
 
         // 子实例若立即完成（无等待态）→ 唤醒父令牌。
         if child_snap.instance.state == InstanceState::Completed {
@@ -1165,17 +1985,106 @@ pub async fn start_by_message(
         })
     }
 
+    /// CAS 保存点统一重放（P0，七处：complete/reject/claim/transfer/delegate/addsign/removesign）。
+    ///
+    /// `body` 每轮自行 load→mutate→save；返回 `Store(Conflict)` 且未达上限则重放（重载即重放），
+    /// 耗尽后按任务终态分类（[`Self::classify_cas_conflict`]）：
+    /// ①任务已 completed → **幂等成功**（idempotent_replay=true，app 层不重发 task.completed）；
+    /// ②任务 CANCELED（死于或签收口等）→ 业务错误「或签已由他人办结，您的同意未计入」；
+    /// ③任务不存在 → TaskNotActionable；④其余 → `Error::ConcurrentConflict`（app 层映射
+    /// biz_err「并发冲突请刷新重试」；未包裹路径的裸 Conflict 409 映射保留不变）。
+    #[allow(clippy::needless_lifetimes)]
+    async fn with_cas_retry<'a>(
+        &'a self,
+        instance_id: &str,
+        task_id: &str,
+        op: &str,
+        mut body: impl FnMut()
+            -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<ExecutionResult>> + Send + 'a>>,
+    ) -> Result<ExecutionResult> {
+        let mut attempt = 0u32;
+        loop {
+            attempt += 1;
+            match body().await {
+                Ok(r) => return Ok(r),
+                Err(Error::Store(cmx_flow_model::StoreError::Conflict(msg))) => {
+                    if attempt < CAS_RETRY_LIMIT {
+                        tracing::warn!(
+                            instance = %instance_id, task = %task_id, op = %op, attempt,
+                            "CAS 冲突（实例被并发推进），重载重放"
+                        );
+                        continue;
+                    }
+                    return self
+                        .classify_cas_conflict(instance_id, task_id, op, &msg)
+                        .await;
+                }
+                Err(e) => return Err(e),
+            }
+        }
+    }
+
+    /// CAS 重试耗尽后的分类判定（重载快照核对任务终态）。
+    async fn classify_cas_conflict(
+        &self,
+        instance_id: &str,
+        task_id: &str,
+        op: &str,
+        msg: &str,
+    ) -> Result<ExecutionResult> {
+        let snap = self.store.load_snapshot(instance_id).await?;
+        match snap.tasks.iter().find(|t| t.id == task_id) {
+            // 被作废（或签收口/驳回否决/减签/终止）：业务语义失败，不静默成功。
+            Some(t) if t.completed && t.delegation_state.as_deref() == Some("CANCELED") => Err(
+                Error::TaskNotActionable("或签已由他人办结，您的同意未计入".to_string()),
+            ),
+            // 他人已真实办结：幂等成功（防双击），app 层不重发办结事件。
+            Some(t) if t.completed => {
+                tracing::info!(instance = %instance_id, task = %task_id, op = %op,
+                    "CAS 冲突分类：任务已被并发办结，按幂等成功返回（不重发事件）");
+                let mut r = Self::result_of(&snap);
+                r.idempotent_replay = true;
+                Ok(r)
+            }
+            // 任务仍开放：真并发冲突。
+            Some(_) => Err(Error::ConcurrentConflict(format!("{op}: {msg}"))),
+            None => Err(Error::TaskNotActionable(task_id.to_string())),
+        }
+    }
+
     /// 办结一个用户任务：合并变量 → 令牌离开 userTask → 继续推进 → 落库。
     ///
     /// 这是「等待态恢复」路径：与首次推进复用同一 run_to_wait，唯一区别是需要先把令牌
     /// 从 userTask 沿出边移走（否则会重复建任务）。多实例（会签/或签）任务走独立的收口/
-    /// 展开逻辑（complete_mi_task），普通任务走 M1 单实例路径。
+    /// 展开逻辑（complete_mi_task），普通任务走单实例路径。
+    ///
+    /// P0：CAS 保存点冲突（并发办结同一任务等）→ 有限次重载重放；耗尽后按任务终态分类
+    /// （他人已办结 → 幂等成功不重发事件 / 已被作废 → 「或签已由他人办结」/ 不存在 → 不可办理）。
     pub async fn complete_task(
         &self,
         instance_id: &str,
         task_id: &str,
         variables: Variables,
     ) -> Result<ExecutionResult> {
+        self.with_cas_retry(instance_id, task_id, "complete", || {
+            Box::pin(self.complete_task_once(
+                instance_id.to_string(),
+                task_id.to_string(),
+                variables.clone(),
+            ))
+        })
+        .await
+    }
+
+    /// [`complete_task`] 的单轮主体（每轮从库重载快照重放）。
+    async fn complete_task_once(
+        &self,
+        instance_id: String,
+        task_id: String,
+        variables: Variables,
+    ) -> Result<ExecutionResult> {
+        let instance_id = instance_id.as_str();
+        let task_id = task_id.as_str();
         let mut snapshot = self.store.load_snapshot(instance_id).await?;
         let def = self.def_for_instance(&snapshot.instance).await?;
 
@@ -1204,14 +2113,18 @@ pub async fn start_by_message(
         let actor = snapshot.tasks[task_idx].assignee.clone();
         // 加签临时任务？（有父任务 → 办结后回父任务，不推进令牌）M4.3。
         let parent_task_id = snapshot.tasks[task_idx].parent_task_id.clone();
-        // 该节点配置的抄送表达式（M4.2）——办结后对这些人知会。先取出，规避后续可变借用。
-        let cc_refs = def
-            .node_by_bpmn(&node_bpmn)
-            .and_then(|n| match &n.kind {
-                NodeKind::UserTask(ut) => Some(ut.cc.clone()),
-                _ => None,
-            })
-            .unwrap_or_default();
+        // 节点抄送（P0：改读审批定义，live 口径——办结时取最新激活配置）。
+        let cc_refs: Vec<cmx_flow_model::CandidateRef> = match &self.approval_resolver {
+            Some(ar) => {
+                let org = snapshot.instance.org_id.clone().unwrap_or_default();
+                match ar.resolve_node(&def.key, &node_bpmn, &org).await {
+                    Ok(Some(rc)) => rc.approval.cc,
+                    Ok(None) => Vec::new(),
+                    Err(e) => return Err(Error::ApprovalConfig(e)),
+                }
+            }
+            None => Vec::new(),
+        };
 
         // 合并提交的变量到实例。
         snapshot.instance.variables.merge(variables);
@@ -1224,7 +2137,7 @@ pub async fn start_by_message(
             task.completed_at = Some(now);
         }
 
-        // 节点配置抄送：解析 cc 表达式为用户，落抄送记录（不阻塞流程）。
+        // 审批定义配置抄送：解析 cc 引用为用户，落抄送记录（不阻塞流程）。
         if !cc_refs.is_empty() {
             let cc_ctx = Self::resolve_ctx_of(&snapshot);
             let cc_users = self.resolve_candidates(&cc_refs, &cc_ctx).await?;
@@ -1258,18 +2171,19 @@ pub async fn start_by_message(
             // 令牌不动（仍 Waiting 在本节点），流程不推进——父任务还没办。
         } else if is_mi {
             // —— 多实例（会签/或签）：计数、判完成条件、收口或（顺序）展开下一个 —— //
-            // 展开须逐元素 async 解析办理人，故 complete_mi_task 只算出「待展开元素」，
-            // 由此处（有 &self）调 expand_mi_element 完成 async 展开（②）。
+            // 串行懒展开须逐元素 async 解析办理人，complete_mi_task 只给出「有待展开」信号，
+            // 由此处（有 &self）经 expand_serial_next 展开（配置取域快照，Auto 连续推进）。
             let pending = complete_mi_task(&def, &mut snapshot, &node_bpmn, &token_id, now)?;
             if let Some(p) = pending {
-                self.expand_mi_element(
+                let mut apc = 0usize;
+                self.expand_serial_next(
+                    &def,
                     &mut snapshot,
                     &p.node_bpmn,
                     &p.node_name,
-                    &p.ut,
-                    p.element,
-                    p.index,
+                    &p.cfg,
                     now,
+                    &mut apc,
                 )
                 .await?;
             }
@@ -1306,6 +2220,9 @@ pub async fn start_by_message(
         }
 
         self.run_to_wait(&def, &mut snapshot, now).await?;
+        // pending 事件载荷保存前抓取（store 落库剥离；load 往返会丢）。
+        let auto_passed = std::mem::take(&mut snapshot.pending_auto_pass);
+        let canceled_tasks = std::mem::take(&mut snapshot.pending_canceled);
         self.store.save_snapshot(&snapshot).await?;
 
         // P3：flush 本次推进段产生的消息订阅。
@@ -1318,7 +2235,10 @@ pub async fn start_by_message(
         {
             self.complete_subflow(instance_id).await?;
         }
-        Ok(Self::result_of(&snapshot))
+        let mut result = Self::result_of(&snapshot);
+        result.auto_passed = auto_passed;
+        result.canceled_tasks = canceled_tasks;
+        Ok(result)
     }
 
     /// 认领一个候选任务（M4.1）——多人候选池里的某用户把任务据为己有。
@@ -1326,13 +2246,32 @@ pub async fn start_by_message(
     /// 语义对齐 Flowable claim：校验该用户确在候选池 → 写 task.assignee = 该用户 →
     /// 清空本任务的候选记录（认领后不再是"待认领"）→ 落库。不推进令牌（任务仍在等待，
     /// 只是有了明确办理人）。幂等性：若任务已被本人认领，重复认领无害；被他人认领则报错。
+    /// P0：CAS 冲突有限次重放（候选池被并发认领等），耗尽走统一分类。
     pub async fn claim_task(
         &self,
         instance_id: &str,
         task_id: &str,
         user_id: &str,
     ) -> Result<ExecutionResult> {
-        let mut snapshot = self.store.load_snapshot(instance_id).await?;
+        self.with_cas_retry(instance_id, task_id, "claim", || {
+            Box::pin(self.claim_task_once(
+                instance_id.to_string(),
+                task_id.to_string(),
+                user_id.to_string(),
+            ))
+        })
+        .await
+    }
+
+    async fn claim_task_once(
+        &self,
+        instance_id: String,
+        task_id: String,
+        user_id: String,
+    ) -> Result<ExecutionResult> {
+        let task_id = task_id.as_str();
+        let user_id = user_id.as_str();
+        let mut snapshot = self.store.load_snapshot(&instance_id).await?;
 
         let task_idx = snapshot
             .tasks
@@ -1374,6 +2313,7 @@ pub async fn start_by_message(
     /// 转办（M4.3）——把任务整个转给另一人，原办理人退出，彻底换人。
     ///
     /// assignee 与 owner 都改成 to_user（新人完全接手）。清候选池（已定人）。记台账。
+    /// P0：CAS 冲突有限次重放，耗尽走统一分类。
     pub async fn transfer_task(
         &self,
         instance_id: &str,
@@ -1382,6 +2322,28 @@ pub async fn start_by_message(
         to_user: &str,
         reason: Option<&str>,
     ) -> Result<ExecutionResult> {
+        self.with_cas_retry(instance_id, task_id, "transfer", || {
+            Box::pin(self.transfer_task_once(
+                instance_id.to_string(),
+                task_id.to_string(),
+                from_user.to_string(),
+                to_user.to_string(),
+                reason.map(|s| s.to_string()),
+            ))
+        })
+        .await
+    }
+
+    async fn transfer_task_once(
+        &self,
+        instance_id: String,
+        task_id: String,
+        from_user: String,
+        to_user: String,
+        reason: Option<String>,
+    ) -> Result<ExecutionResult> {
+        let instance_id = instance_id.as_str();
+        let task_id = task_id.as_str();
         let mut snapshot = self.store.load_snapshot(instance_id).await?;
         let now = self.clock.now();
         let idx = self.actionable_task_idx(&snapshot, task_id)?;
@@ -1397,10 +2359,10 @@ pub async fn start_by_message(
             instance_id,
             task_id,
             "TRANSFER",
-            from_user,
-            to_user,
+            &from_user,
+            &to_user,
             None,
-            reason,
+            reason.as_deref(),
             now,
         );
         snapshot.instance.updated_at = now;
@@ -1412,6 +2374,7 @@ pub async fn start_by_message(
     ///
     /// owner 首次委派时记为当前 assignee；assignee 改为代理人；delegation_state=DELEGATED。
     /// M4.3 简化：代理人办结后直接完成（不回 owner 二次确认）。记台账。
+    /// P0：CAS 冲突有限次重放，耗尽走统一分类。
     pub async fn delegate_task(
         &self,
         instance_id: &str,
@@ -1420,6 +2383,28 @@ pub async fn start_by_message(
         to_user: &str,
         reason: Option<&str>,
     ) -> Result<ExecutionResult> {
+        self.with_cas_retry(instance_id, task_id, "delegate", || {
+            Box::pin(self.delegate_task_once(
+                instance_id.to_string(),
+                task_id.to_string(),
+                from_user.to_string(),
+                to_user.to_string(),
+                reason.map(|s| s.to_string()),
+            ))
+        })
+        .await
+    }
+
+    async fn delegate_task_once(
+        &self,
+        instance_id: String,
+        task_id: String,
+        from_user: String,
+        to_user: String,
+        reason: Option<String>,
+    ) -> Result<ExecutionResult> {
+        let instance_id = instance_id.as_str();
+        let task_id = task_id.as_str();
         let mut snapshot = self.store.load_snapshot(instance_id).await?;
         let now = self.clock.now();
         let idx = self.actionable_task_idx(&snapshot, task_id)?;
@@ -1438,10 +2423,10 @@ pub async fn start_by_message(
             instance_id,
             task_id,
             "DELEGATE",
-            from_user,
-            to_user,
+            &from_user,
+            &to_user,
             None,
-            reason,
+            reason.as_deref(),
             now,
         );
         snapshot.instance.updated_at = now;
@@ -1458,6 +2443,7 @@ pub async fn start_by_message(
     ///
     /// 临时任务与原任务**共享同一令牌**（令牌仍 Waiting 在本节点，流程不推进），故不产生新令牌，
     /// 也不影响下游。嵌套：临时任务可再被加签（它成为新的父，自己被挂起）。
+    /// P0：CAS 冲突有限次重放，耗尽走统一分类。
     pub async fn add_sign(
         &self,
         instance_id: &str,
@@ -1467,6 +2453,30 @@ pub async fn start_by_message(
         before: bool,
         reason: Option<&str>,
     ) -> Result<ExecutionResult> {
+        self.with_cas_retry(instance_id, task_id, "addsign", || {
+            Box::pin(self.add_sign_once(
+                instance_id.to_string(),
+                task_id.to_string(),
+                from_user.to_string(),
+                to_user.to_string(),
+                before,
+                reason.map(|s| s.to_string()),
+            ))
+        })
+        .await
+    }
+
+    async fn add_sign_once(
+        &self,
+        instance_id: String,
+        task_id: String,
+        from_user: String,
+        to_user: String,
+        before: bool,
+        reason: Option<String>,
+    ) -> Result<ExecutionResult> {
+        let instance_id = instance_id.as_str();
+        let task_id = task_id.as_str();
         let mut snapshot = self.store.load_snapshot(instance_id).await?;
         let now = self.clock.now();
         let idx = self.actionable_task_idx(&snapshot, task_id)?;
@@ -1508,14 +2518,178 @@ pub async fn start_by_message(
             instance_id,
             task_id,
             kind,
-            from_user,
-            to_user,
+            &from_user,
+            &to_user,
             Some(&temp_id),
-            reason,
+            reason.as_deref(),
             now,
         );
         snapshot.instance.updated_at = now;
         self.store.save_snapshot(&snapshot).await?;
+        Ok(Self::result_of(&snapshot))
+    }
+
+    /// 减签（P0，R1/D5）——撤销加错的人：**减某人 + 连带其下游**。
+    ///
+    /// 定位：在以 `task_id`（原任务或链上任一任务）为根的加签链里，找 `to_user` 的未办结
+    /// ADDSIGN 临时任务；作废它**及其全部后继**临时任务（CANCELED + task.canceled[remove_sign]），
+    /// 恢复其父任务（SUSPENDED → 可办）。令牌不动（共享 token），流程不推进。
+    /// 台账记 REMOVESIGN；`reason` 必填。
+    pub async fn remove_sign(
+        &self,
+        instance_id: &str,
+        task_id: &str,
+        from_user: &str,
+        to_user: &str,
+        reason: Option<&str>,
+    ) -> Result<ExecutionResult> {
+        if reason.map(str::trim).unwrap_or("").is_empty() {
+            return Err(Error::TaskNotActionable("减签必须填写原因（reason）".into()));
+        }
+        self.with_cas_retry(instance_id, task_id, "removesign", || {
+            Box::pin(self.remove_sign_once(
+                instance_id.to_string(),
+                task_id.to_string(),
+                from_user.to_string(),
+                to_user.to_string(),
+                reason.map(|s| s.to_string()),
+            ))
+        })
+        .await
+    }
+
+    async fn remove_sign_once(
+        &self,
+        instance_id: String,
+        task_id: String,
+        from_user: String,
+        to_user: String,
+        reason: Option<String>,
+    ) -> Result<ExecutionResult> {
+        let instance_id = instance_id.as_str();
+        let task_id = task_id.as_str();
+        let mut snapshot = self.store.load_snapshot(instance_id).await?;
+        let now = self.clock.now();
+        if snapshot.instance.state == InstanceState::Suspended {
+            return Err(Error::TaskNotActionable(format!(
+                "实例 {instance_id} 已挂起，恢复(resume)后方可操作"
+            )));
+        }
+
+        // 以 task_id 为根收集整条加签链（根 + 沿 parent_task_id 的全部后代）。
+        let mut chain: std::collections::VecDeque<String> =
+            std::collections::VecDeque::new();
+        chain.push_back(task_id.to_string());
+        let mut chain_ids: std::collections::HashSet<String> =
+            std::collections::HashSet::new();
+        chain_ids.insert(task_id.to_string());
+        while let Some(cur) = chain.pop_front() {
+            for t in &snapshot.tasks {
+                if let Some(p) = &t.parent_task_id
+                    && p == &cur
+                    && chain_ids.insert(t.id.clone())
+                {
+                    chain.push_back(t.id.clone());
+                }
+            }
+        }
+
+        // 目标：链上 to_user 的未办结 ADDSIGN 临时任务。
+        let target_idx = snapshot
+            .tasks
+            .iter()
+            .position(|t| {
+                chain_ids.contains(&t.id)
+                    && !t.completed
+                    && t.delegation_state.as_deref() == Some("ADDSIGN")
+                    && t.assignee.as_deref() == Some(to_user.as_str())
+            })
+            .ok_or_else(|| {
+                Error::TaskNotActionable(format!(
+                    "任务链上未找到 {to_user} 的进行中加签任务（任务 {task_id}）"
+                ))
+            })?;
+        let target_id = snapshot.tasks[target_idx].id.clone();
+
+        // 作废目标及其全部后继（沿 parent_task_id 向下收集后代临时任务链）。
+        let mut doomed: std::collections::VecDeque<String> =
+            std::collections::VecDeque::new();
+        doomed.push_back(target_id.clone());
+        let mut doomed_ids: std::collections::HashSet<String> =
+            std::collections::HashSet::new();
+        doomed_ids.insert(target_id.clone());
+        while let Some(cur) = doomed.pop_front() {
+            for t in &snapshot.tasks {
+                if let Some(p) = &t.parent_task_id
+                    && p == &cur
+                    && !t.completed
+                    && doomed_ids.insert(t.id.clone())
+                {
+                    doomed.push_back(t.id.clone());
+                }
+            }
+        }
+        let canceled_token_ids: Vec<String> = snapshot
+            .tasks
+            .iter()
+            .filter(|t| doomed_ids.contains(&t.id) && !t.completed)
+            .map(|t| t.token_id.clone())
+            .collect();
+        for t in snapshot.tasks.iter_mut() {
+            if doomed_ids.contains(&t.id) && !t.completed {
+                t.completed = true;
+                t.completed_at = Some(now);
+                t.delegation_state = Some("CANCELED".to_string());
+                snapshot.pending_canceled.push(CanceledTask {
+                    task_id: t.id.clone(),
+                    reason: TaskCanceledReason::RemoveSign,
+                });
+            }
+        }
+        // 加签临时任务与父任务**共享令牌**（add_sign_once 同 token）：仅删除不再被任何
+        // 「非本批作废」的未办结任务引用的令牌，避免误删恢复后父任务仍在等待的令牌。
+        snapshot.tokens.retain(|tok| {
+            if !canceled_token_ids.contains(&tok.id) {
+                return true;
+            }
+            // 仍被「非本批作废」的未办结任务引用（如恢复后的父任务）→ 保留。
+            snapshot.tasks.iter().any(|task| {
+                !task.completed
+                    && task.token_id == tok.id
+                    && !doomed_ids.contains(&task.id)
+            })
+        });
+        snapshot
+            .jobs
+            .retain(|j| !canceled_token_ids.contains(&j.token_id));
+
+        // 恢复目标的父任务（原任务或上一层临时任务）：解除挂起，可办理。
+        let parent_id = snapshot.tasks[target_idx].parent_task_id.clone();
+        if let Some(parent) = parent_id
+            && let Some(pt) = snapshot.tasks.iter_mut().find(|t| t.id == parent)
+            && pt.delegation_state.as_deref() == Some("SUSPENDED")
+        {
+            pt.delegation_state = None;
+        }
+
+        // 台账：REMOVESIGN（关联被减签的临时任务）。
+        push_delegation(
+            &mut snapshot.delegations,
+            instance_id,
+            task_id,
+            "REMOVESIGN",
+            &from_user,
+            &to_user,
+            Some(&target_id),
+            reason.as_deref(),
+            now,
+        );
+        snapshot.instance.updated_at = now;
+        self.store.save_snapshot(&snapshot).await?;
+        tracing::info!(
+            instance = %instance_id, task = %task_id, removed = %to_user,
+            canceled = doomed_ids.len(), "减签：作废目标任务及其下游，恢复父任务"
+        );
         Ok(Self::result_of(&snapshot))
     }
 
@@ -1601,8 +2775,10 @@ pub async fn start_by_message(
     ///   - 显式 `target_bpmn_id`（驳回到指定节点，须是 userTask，A/B8「驳回到指定节点」）；
     ///   - 省略则回退到**直接前驱**（沿入边找唯一上游节点；多前驱时报错要求显式指定）。
     ///
-    /// 语义：当前任务标记办结（记 REJECT 台账，comment 存驳回意见），令牌回目标节点重新展开。
-    /// 合并提交的变量（可带驳回意见变量）。不做补偿。多实例任务不支持退回（须整域处理）——报错。
+    /// P0（D4 一票否决）：会签/或签**域内**任一人驳回 = 整域作废——域内其余任务 CANCELED 化
+    /// （task.canceled[reject_veto]）+ 域收口；驳回人本人任务保留真实操作语义（REJECT 台账），
+    /// 其子令牌改指退回目标重新展开。**先作废后转向**（不经 finish_mi_scope 的代表令牌，防幽灵推进）。
+    /// P0：CAS 冲突有限次重放，耗尽走统一分类。
     pub async fn reject_task(
         &self,
         instance_id: &str,
@@ -1612,6 +2788,30 @@ pub async fn start_by_message(
         reason: Option<&str>,
         variables: Variables,
     ) -> Result<ExecutionResult> {
+        self.with_cas_retry(instance_id, task_id, "reject", || {
+            Box::pin(self.reject_task_once(
+                instance_id.to_string(),
+                task_id.to_string(),
+                from_user.to_string(),
+                target_bpmn_id.map(|s| s.to_string()),
+                reason.map(|s| s.to_string()),
+                variables.clone(),
+            ))
+        })
+        .await
+    }
+
+    async fn reject_task_once(
+        &self,
+        instance_id: String,
+        task_id: String,
+        from_user: String,
+        target_bpmn_id: Option<String>,
+        reason: Option<String>,
+        variables: Variables,
+    ) -> Result<ExecutionResult> {
+        let instance_id = instance_id.as_str();
+        let task_id = task_id.as_str();
         let mut snapshot = self.store.load_snapshot(instance_id).await?;
         let def = self.def_for_instance(&snapshot.instance).await?;
 
@@ -1619,19 +2819,14 @@ pub async fn start_by_message(
         let node_bpmn = snapshot.tasks[idx].node_bpmn_id.clone();
         let token_id = snapshot.tasks[idx].token_id.clone();
 
-        // 多实例任务不支持退回（一个子任务打回会破坏会签计数）——显式挡回。
-        if snapshot
+        // 域内驳回？（一票否决路径判定）
+        let in_mi = snapshot
             .mi_scopes
             .iter()
-            .any(|s| s.node_bpmn_id == node_bpmn && !s.finished)
-        {
-            return Err(Error::TaskNotActionable(format!(
-                "任务 {task_id} 属于会签/或签域，不支持退回（请整域处理）"
-            )));
-        }
+            .any(|s| s.node_bpmn_id == node_bpmn && !s.finished);
 
         // 目标节点：显式优先，否则找直接前驱。
-        let target = match target_bpmn_id {
+        let target = match target_bpmn_id.as_deref() {
             Some(t) if !t.is_empty() => {
                 // 校验目标存在且是 userTask（回退到非人工节点无意义）。
                 let tn = def.node_by_bpmn(t).ok_or_else(|| {
@@ -1651,28 +2846,40 @@ pub async fn start_by_message(
         // 合并驳回意见等变量。
         snapshot.instance.variables.merge(variables);
 
-        // 当前任务办结 + 台账（REJECT）。
+        // 驳回人本人任务办结（真实操作语义，保留 REJECT 台账，不标 CANCELED）。
         {
             let t = &mut snapshot.tasks[idx];
             t.completed = true;
             t.completed_at = Some(now);
+        }
+        if in_mi {
+            // —— 一票否决：作废域内其余未办结任务（CANCELED + task.canceled[reject_veto]，
+            //    含令牌与定时器清理），收口域（不产生代表令牌——驳回人令牌直接转向目标）。—— //
+            cancel_scope_tasks(&mut snapshot, &node_bpmn, TaskCanceledReason::RejectVeto, now);
+            if let Some(s) = snapshot
+                .mi_scopes
+                .iter_mut()
+                .find(|s| s.node_bpmn_id == node_bpmn && !s.finished)
+            {
+                s.finished = true;
+            }
         }
         push_delegation(
             &mut snapshot.delegations,
             instance_id,
             task_id,
             "REJECT",
-            from_user,
+            &from_user,
             &target,
             None,
-            reason,
+            reason.as_deref(),
             now,
         );
         // 清本任务候选 + 挂在令牌上的定时器。
         snapshot.candidates.retain(|c| c.task_id != task_id);
         snapshot.jobs.retain(|j| j.token_id != token_id);
 
-        // 令牌回目标节点，转 Active，由 run_to_wait 重建目标待办。
+        // 驳回人的子令牌改指退回目标节点转 Active → run_to_wait（先作废后转向）。
         let token_idx = snapshot
             .tokens
             .iter()
@@ -1698,7 +2905,8 @@ pub async fn start_by_message(
     ///
     /// 退回目标 = 从任务当前节点沿入边**反向可达**的上游 userTask 集合（穿透网关/事件/服务任务，
     /// 只收 userTask）。`is_direct_predecessor` 标出 reject_task 省略 target 时会去的那个（默认目标）。
-    /// 会签/或签域内任务不支持退回（引擎 reject 亦挡回）→ `rejectable=false`、`targets` 空。
+    /// P0（D4）：会签/或签域内任务**可退回**（域内驳回 = 一票否决，整域退目标节点）→
+    /// 不再因域归属挡回，target 集合与普通任务同口径。
     pub async fn reject_targets(
         &self,
         instance_id: &str,
@@ -1715,21 +2923,6 @@ pub async fn start_by_message(
                 Error::TaskNotActionable(format!("任务 {task_id} 不存在或已办结"))
             })?;
         let node_bpmn = task.node_bpmn_id.clone();
-
-        // 会签/或签域内任务：与 reject_task 一致挡回。
-        let in_mi = snapshot
-            .mi_scopes
-            .iter()
-            .any(|s| s.node_bpmn_id == node_bpmn && !s.finished);
-        if in_mi {
-            return Ok(RejectTargetInfo {
-                task_id: task_id.to_string(),
-                current_node: node_bpmn,
-                rejectable: false,
-                default_target: None,
-                targets: Vec::new(),
-            });
-        }
 
         let mut targets = reachable_upstream_user_tasks(&def, &node_bpmn);
         // 默认目标 = reject_task 省略 target 时的直接前驱（唯一上游 userTask，回溯跳网关）。
@@ -1826,11 +3019,10 @@ pub async fn start_by_message(
             // 无 incident：幂等返回当前视图，不写库。若实例已终态（取消/办结）而台账仍
             // OPEN（幽灵行，审查 O-04），此处收账——这是默认部署（auto-retry 关闭）下
             // 幽灵 OPEN 的兜底收敛点。
-            if snapshot.instance.state.is_terminal() {
-                if let Err(e) = self.store.resolve_incidents_by_instance(instance_id).await {
+            if snapshot.instance.state.is_terminal()
+                && let Err(e) = self.store.resolve_incidents_by_instance(instance_id).await {
                     tracing::warn!(instance = %instance_id, error = %e, "终态实例幽灵 incident 收账失败");
                 }
-            }
             return Ok(Self::result_of(&snapshot));
         }
         tracing::info!(instance = %instance_id, reactivated, "重试 incident：重新激活令牌");
@@ -1896,15 +3088,14 @@ pub async fn start_by_message(
                     message: format!("活动令牌所在节点缺映射: {src}"),
                 }),
                 Some(dst) => {
-                    if let Some(def) = &target_def {
-                        if def.node_by_bpmn(dst).is_none() {
+                    if let Some(def) = &target_def
+                        && def.node_by_bpmn(dst).is_none() {
                             violations.push(MigrationViolation {
                                 code: C::TargetNodeMissing,
                                 node_bpmn_id: Some(dst.clone()),
                                 message: format!("映射目标节点在目标定义中不存在: {dst}"),
                             });
                         }
-                    }
                 }
             }
         }
@@ -2064,12 +3255,8 @@ pub async fn start_by_message(
             .position(|t| t.state != TokenState::Ended)
             .ok_or_else(|| Error::IllegalTokenState("无可跳转的活动令牌".into()))?;
         let jumped_token = snapshot.tokens[tok_idx].id.clone();
-        for t in snapshot.tasks.iter_mut() {
-            if !t.completed {
-                t.completed = true;
-                t.completed_at = Some(now);
-            }
-        }
+        // 被跳过的未办结任务统一作废口径（P0：CANCELED + task.canceled[admin] 留痕）。
+        cancel_all_open_tasks(&mut snapshot, TaskCanceledReason::Admin, now);
         snapshot.candidates.clear();
         snapshot.jobs.clear();
         for s in snapshot.mi_scopes.iter_mut() {
@@ -2187,14 +3374,14 @@ pub async fn start_by_message(
                 if let Some(sub) = &candidate
                     && let (Some(iid), Some(var)) = (&sub.instance_id, &sub.correlation_var)
                 {
-                    let exact = self.store.load_snapshot(iid).await.ok().and_then(|s| {
+                    let exact = self.store.load_snapshot(iid).await.ok().map(|s| {
                         let cur = s
                             .instance
                             .variables
                             .get(var)
                             .and_then(|v| v.as_str().map(|x| x.to_string()))
                             .or_else(|| s.instance.variables.get(var).map(|v| v.to_string()));
-                        Some(cur.as_deref() == Some(key))
+                        cur.as_deref() == Some(key)
                     });
                     if exact != Some(true) {
                         candidate = None;
@@ -2255,13 +3442,12 @@ pub async fn start_by_message(
                         let Some(target_node) = def.node_by_bpmn(&sf.target_bpmn_id) else {
                             continue;
                         };
-                        if let NodeKind::MessageCatchEvent(mc) = &target_node.kind {
-                            if mc.message_name == message_name {
+                        if let NodeKind::MessageCatchEvent(mc) = &target_node.kind
+                            && mc.message_name == message_name {
                                 matched = Some(i);
                                 winning_catch_bpmn = Some(sf.target_bpmn_id.clone());
                                 break;
                             }
-                        }
                     }
                     if matched.is_some() {
                         break;
@@ -2343,8 +3529,8 @@ pub async fn start_by_message(
                 if tok.state != TokenState::WaitingMessage {
                     continue;
                 }
-                if let Some(node) = def.node_by_bpmn(&tok.node_bpmn_id) {
-                    if let NodeKind::MessageCatchEvent(mc) = &node.kind {
+                if let Some(node) = def.node_by_bpmn(&tok.node_bpmn_id)
+                    && let NodeKind::MessageCatchEvent(mc) = &node.kind {
                         if mc.message_name != message_name {
                             continue;
                         }
@@ -2366,7 +3552,6 @@ pub async fn start_by_message(
                             return Ok(s.id.clone());
                         }
                     }
-                }
             }
         }
         Err(Error::TaskNotActionable(format!(
@@ -2407,8 +3592,9 @@ pub async fn start_by_message(
                     tok.updated_at = now;
                 }
             }
-            // 丢弃未办结任务（作废）；已办结任务保留供归档。
-            snapshot.tasks.retain(|t| t.completed);
+            // 未办结任务统一作废口径（P0：CANCELED 标记 + task.canceled[admin] 留痕，
+            // 取代物理删行——「任务为什么没了」在已办列表可见可解释）。
+            cancel_all_open_tasks(&mut snapshot, TaskCanceledReason::Admin, now);
             // 收口所有未完成的多实例域。
             for s in snapshot.mi_scopes.iter_mut() {
                 s.finished = true;
@@ -2463,14 +3649,14 @@ pub async fn start_by_message(
         })?;
         let now = self.clock.now();
 
-        // 清理当前运行态（保留已办结任务供审计）。
+        // 清理当前运行态（保留已办结任务供审计；未办结任务 CANCELED 化留痕）。
         for tok in snapshot.tokens.iter_mut() {
             if tok.state != TokenState::Ended {
                 tok.state = TokenState::Ended;
                 tok.updated_at = now;
             }
         }
-        snapshot.tasks.retain(|t| t.completed);
+        cancel_all_open_tasks(&mut snapshot, TaskCanceledReason::Withdraw, now);
         for s in snapshot.mi_scopes.iter_mut() {
             s.finished = true;
         }
@@ -2630,6 +3816,9 @@ pub async fn start_by_message(
         now: DateTime<Utc>,
     ) -> Result<()> {
         let mut steps = 0usize;
+        // P0 防环：本次推进段 auto_pass 连续推进计数（环上节点全 auto_pass 会无界循环，
+        // 超上限把当前节点转 Incident——可见、可修配置后重试，而非 StepLimit 硬错）。
+        let mut auto_pass_count: usize = 0;
         loop {
             steps += 1;
             if steps > STEP_LIMIT {
@@ -2750,20 +3939,15 @@ pub async fn start_by_message(
                                         "serviceTask 抛 BPMN 错误 → 中断主流程走错误事件子流程"
                                     );
                                     clear_incident(&mut snapshot.instance.variables, &node_bpmn);
-                                    // 中断型：结束主流程全部未结束令牌（含本令牌）+ 作废未办结任务，
-                                    // 清理定时器/候选/会签域（复用 TerminateEndEvent 的收口语义）。
+                                    // 中断型：结束主流程全部未结束令牌（含本令牌）+ 统一口径作废
+                                    // 未办结任务（P0：CANCELED 标记），清理定时器/候选/会签域。
                                     for t in snapshot.tokens.iter_mut() {
                                         if t.state != TokenState::Ended {
                                             t.state = TokenState::Ended;
                                             t.updated_at = now;
                                         }
                                     }
-                                    for t in snapshot.tasks.iter_mut() {
-                                        if !t.completed {
-                                            t.completed = true;
-                                            t.completed_at = Some(now);
-                                        }
-                                    }
+                                    cancel_all_open_tasks(snapshot, TaskCanceledReason::Terminate, now);
                                     snapshot.candidates.clear();
                                     snapshot.jobs.clear();
                                     for s in snapshot.mi_scopes.iter_mut() {
@@ -2938,7 +4122,7 @@ pub async fn start_by_message(
                         let others_pending = snapshot.tokens.iter().any(|t| {
                             t.state != TokenState::Ended
                                 && !(t.state == TokenState::Joining && t.node_bpmn_id == node_bpmn)
-                                && can_reach(&def, &t.node_bpmn_id, &node_bpmn)
+                                && can_reach(def, &t.node_bpmn_id, &node_bpmn)
                         });
                         if others_pending {
                             // 还有分支在路上：本令牌驻留 Joining，转处理其它 Active 令牌。
@@ -2992,125 +4176,67 @@ pub async fn start_by_message(
                     }
                 }
 
-                NodeKind::UserTask(ref ut) => {
-                    match &ut.multi_instance {
-                        // —— 普通单实例用户任务（M1 路径 + M4.1 候选人解析） —— //
-                        None => {
-                            let token_id = snapshot.tokens[idx].id.clone();
-                            let instance_id = snapshot.instance.id.clone();
-                            let task_id = Uuid::new_v4().to_string();
+                NodeKind::UserTask(_) => {
+                    // —— P0 审批定义路径：办理人/处理方式全部来自（def_key × 节点 × 组织）—— //
+                    // 已有未收口域 = 串行懒展开恢复 / 元素级 Incident 重试：继续展开 next_index。
+                    let has_open_scope = snapshot
+                        .mi_scopes
+                        .iter()
+                        .any(|s| s.node_bpmn_id == node_bpmn && !s.finished);
+                    if has_open_scope {
+                        self.resume_mi_expansion(
+                            def, snapshot, idx, &node_bpmn, &node_name, now, &mut auto_pass_count,
+                        )
+                        .await?;
+                        continue;
+                    }
 
-                            // 候选人解析（M4.1）：有候选引用且已注入 resolver → 解析成用户集。
-                            //   0 人：退回静态 assignee（宽容）；1 人：直派；≥2 人：落候选池待认领。
-                            //   P0：带上下文（initiator/org），支持关系型候选（部门领导/发起人上级/本人）。
-                            let rctx = Self::resolve_ctx_of(snapshot);
-                            let resolved =
-                                self.resolve_candidates(&ut.candidates, &rctx).await?;
-                            let (assignee, candidates) = decide_assignment(
-                                &task_id,
-                                &instance_id,
-                                &ut.candidates,
-                                &resolved,
-                                ut.assignee.clone(),
-                            );
-
-                            let task = Task {
-                                id: task_id.clone(),
-                                instance_id: instance_id.clone(),
-                                token_id: token_id.clone(),
-                                node_bpmn_id: node_bpmn.clone(),
-                                name: node_name,
-                                assignee,
-                                candidate_groups: ut.candidate_groups.clone(),
-                                element_value: None,
-                                owner_user_id: None,
-                                parent_task_id: None,
-                                delegation_state: None,
-                                completed: false,
-                                created_at: now,
-                                completed_at: None,
-                            };
-                            snapshot.tasks.push(task);
-                            snapshot.candidates.extend(candidates);
-                            let tok = &mut snapshot.tokens[idx];
-                            tok.state = TokenState::Waiting;
-                            tok.updated_at = now;
-                            // 挂定时器：为附着在本 userTask 上的每个边界定时器建一个到期作业。
-                            // 传实例变量供 timeDate/timeCycle/${expr} 定时器求值（A4/A5）。
-                            attach_boundary_timers(
-                                def,
-                                &mut snapshot.jobs,
-                                &instance_id,
-                                &token_id,
-                                &node_bpmn,
-                                &snapshot.instance.variables,
-                                now,
-                            );
-                        }
-                        // —— 多实例（会签 / 或签）：展开子实例 —— //
-                        Some(mi) => {
-                            // 从变量取集合（元素快照定格，避免中途变量被改）。
-                            let collection = read_mi_collection(
-                                &snapshot.instance.variables,
-                                &mi.collection_var,
-                                &node_bpmn,
-                            )?;
-                            let total = collection.len();
-
-                            // 空集合：MI 节点直接跳过（令牌沿唯一出边离开）。
-                            if total == 0 {
-                                tracing::warn!(
-                                    node = %node_bpmn,
-                                    var = %mi.collection_var,
-                                    "多实例集合为空，跳过该节点"
-                                );
-                                let target = choose_target(
-                                    &node_bpmn,
-                                    &kind,
-                                    &outgoing,
-                                    &snapshot.instance.variables,
-                                )?;
-                                transition_token(snapshot, idx, def, target, now);
-                                continue;
-                            }
-
-                            let instance_id = snapshot.instance.id.clone();
-                            // 移除到达令牌：子实例用全新令牌承载，语义更清晰。
-                            snapshot.tokens.remove(idx);
-
-                            // 建域。顺序模式只展开第一个，next_index=1；并行全展开，next_index=total。
-                            let expand_now = if mi.sequential { 1 } else { total };
-                            let scope = MiScope {
-                                id: Uuid::new_v4().to_string(),
-                                instance_id: instance_id.clone(),
-                                node_bpmn_id: node_bpmn.clone(),
-                                sequential: mi.sequential,
-                                total,
-                                completed: 0,
-                                next_index: expand_now,
-                                collection: collection.clone(),
-                                element_var: mi.element_var.clone(),
-                                completion_condition: mi.completion_condition.clone(),
-                                finished: false,
-                            };
-
-                            snapshot.mi_scopes.push(scope);
-                            // 逐元素展开：每个子任务按其元素求值办理人（②）。
-                            for (i, element) in
-                                collection.iter().take(expand_now).enumerate()
-                            {
-                                self.expand_mi_element(
-                                    snapshot,
-                                    &node_bpmn,
-                                    &node_name,
-                                    ut,
-                                    element.clone(),
-                                    i,
-                                    now,
-                                )
-                                .await?;
-                            }
-                        }
+                    let org = snapshot.instance.org_id.clone().unwrap_or_default();
+                    let resolved_cfg = self.resolve_approval(&def.key, &node_bpmn, &org).await?;
+                    let Some(rc) = resolved_cfg else {
+                        // 配置缺失（含未装配 resolver）：Incident（reason 带 config_missing tag，
+                        // 自动重试排除——配置不修重试必然再失败），人工修复后 retry_incident。
+                        self.park_token_incident(
+                            snapshot,
+                            idx,
+                            &node_bpmn,
+                            format!(
+                                "config_missing: 组织「{org}」未配置流程「{}」节点「{node_bpmn}」的审批定义",
+                                def.key
+                            ),
+                            now,
+                        )
+                        .await;
+                        continue;
+                    };
+                    let cfg = rc.approval;
+                    if cfg.mode == cmx_flow_model::ApprovalMode::Single {
+                        // —— 单签：解析对象 → 自审/空策略/直派/候选池（§2.6）—— //
+                        self.expand_single_task(
+                            def,
+                            snapshot,
+                            idx,
+                            &node_bpmn,
+                            &node_name,
+                            &cfg,
+                            rc.resolved_from_org.clone(),
+                            now,
+                            &mut auto_pass_count,
+                        )
+                        .await?;
+                    } else {
+                        // —— 四态 MI：双通道产出 collection → 建域 → 展开元素（§2.5）—— //
+                        self.expand_mi_domain(
+                            def,
+                            snapshot,
+                            idx,
+                            &node_bpmn,
+                            &node_name,
+                            &cfg,
+                            now,
+                            &mut auto_pass_count,
+                        )
+                        .await?;
                     }
                 }
 
@@ -3123,7 +4249,7 @@ pub async fn start_by_message(
                 }
 
                 NodeKind::TerminateEndEvent => {
-                    // 一票否决（A2）：本令牌 Ended，并杀掉本实例所有其它未结束令牌 + 丢弃未办结任务，
+                    // 一票否决（A2）：本令牌 Ended，并杀掉本实例所有其它未结束令牌 + 作废未办结任务，
                     // 收口未完成的多实例域。之后 run_to_wait 收尾判据（全令牌 Ended）即把实例 Completed。
                     for (i, tok) in snapshot.tokens.iter_mut().enumerate() {
                         if i == idx || tok.state != TokenState::Ended {
@@ -3131,13 +4257,8 @@ pub async fn start_by_message(
                             tok.updated_at = now;
                         }
                     }
-                    // 未办结任务作废（保留已办结的供归档）；候选/定时器/会签域清理。
-                    for t in snapshot.tasks.iter_mut() {
-                        if !t.completed {
-                            t.completed = true;
-                            t.completed_at = Some(now);
-                        }
-                    }
+                    // 未办结任务统一作废口径（P0：CANCELED 标记 + task.canceled 留痕，非静默删行）。
+                    cancel_all_open_tasks(snapshot, TaskCanceledReason::Terminate, now);
                     snapshot.candidates.clear();
                     snapshot.jobs.clear();
                     for s in snapshot.mi_scopes.iter_mut() {
@@ -3669,6 +4790,9 @@ pub async fn start_by_message(
             instance_id: snapshot.instance.id.clone(),
             state: snapshot.instance.state,
             open_tasks,
+            auto_passed: snapshot.pending_auto_pass.clone(),
+            canceled_tasks: snapshot.pending_canceled.clone(),
+            idempotent_replay: false,
         }
     }
 }
@@ -3722,6 +4846,11 @@ fn diff_derived_var_changes(
         });
     }
     out
+}
+
+/// 审批配置快照序列化/反序列化失败 → 引擎错误（NodeApproval serde 契约漂移或域快照损坏）。
+fn ser_snap_err(e: serde_json::Error) -> Error {
+    Error::ApprovalConfig(format!("审批配置快照序列化失败: {e}"))
 }
 
 /// 闭合令牌 `idx` 当前所在节点的活动历史（A6）——不迁移令牌，仅记账。
@@ -3812,6 +4941,7 @@ fn clear_incident(vars: &mut Variables, node_bpmn: &str) {
 ///   - 恰有一个前驱且是 userTask → 返回它；
 ///   - 前驱是网关/其它非人工节点 → 继续向其上游回溯（跳过网关，找到最近的 userTask）；
 ///   - 无前驱 / 多前驱无法确定 / 回溯不到 userTask → 报错，要求显式指定 target。
+///
 /// 从 `node_bpmn` 沿入边**反向遍历**，收集全部可达的上游 userTask（穿透网关/事件/服务任务）。
 ///
 /// 用 visited 集天然防环、防重（无需深度 guard）。`distance` = 首次到达的最小反向跳数。
@@ -3979,35 +5109,47 @@ fn map_vars(
 
 // ============================ 候选人解析 / 认领（M4.1） ============================
 
-/// 依据候选引用与解析结果，决定任务的 assignee 与候选池。
-///
-/// 三种情形：
-/// - **无候选引用**（candidates 空）：静态 assignee 老路，无候选记录（M1 零回归）。
-/// - **解析出 0 人**：宽容退回静态 assignee（可能 resolver 未注入，或角色暂无人）。
-/// - **解析出 1 人**：直派该人（assignee = 该用户），无候选记录。
-/// - **解析出 ≥2 人**：assignee 留空（待认领），每人一条 TaskCandidate 落候选池。
-///
-/// 返回 `(assignee, candidates)`。candidates 记录来源类型（取第一条引用的 kind 作代表，
-/// 简化；精确到人的来源可后续增强）。
-fn decide_assignment(
+/// 单个 MI 元素 / 单签任务的展开产物。
+#[derive(Debug, Clone)]
+enum ElementOutcome {
+    /// 已落等待任务（等真实办结驱动）。
+    Created,
+    /// 元素级自动通过：任务行已留痕（completed=true），调用方计 completed 并评估收口。
+    Auto,
+    /// 元素级 Incident：域暂停（reason 为带 tag 的完整原因，停靠 Incident 令牌）。
+    Aborted(String),
+}
+
+/// 对审批对象引用的 value 做 `${}` 插值（实例变量作用域；无占位符原样返回）。
+/// 与旧引擎「解析前插值 candidates」行为对齐——`user(${owner})` 先展开成人 id 再解析。
+fn interpolate_refs(
+    refs: &[cmx_flow_model::CandidateRef],
+    vars: &Variables,
+) -> Result<Vec<cmx_flow_model::CandidateRef>> {
+    let mut out = Vec::with_capacity(refs.len());
+    for r in refs {
+        out.push(cmx_flow_model::CandidateRef {
+            kind: r.kind,
+            value: cmx_flow_model::interpolate(&r.value, vars).map_err(Error::from)?,
+        });
+    }
+    Ok(out)
+}
+
+/// 解析结果 → 候选池（≥2 人待认领；1 人直派不建池，返回空）。
+fn build_pool(
     task_id: &str,
     instance_id: &str,
-    refs: &[cmx_flow_model::CandidateRef],
     resolved: &[String],
-    static_assignee: Option<String>,
-) -> (Option<String>, Vec<TaskCandidate>) {
-    if refs.is_empty() || resolved.is_empty() {
-        // 无候选或未解析出人：静态 assignee 老路。
-        return (static_assignee, Vec::new());
+    refs: &[cmx_flow_model::CandidateRef],
+) -> Vec<TaskCandidate> {
+    if resolved.len() < 2 {
+        return Vec::new();
     }
-    if resolved.len() == 1 {
-        // 单人直派。
-        return (Some(resolved[0].clone()), Vec::new());
-    }
-    // 多人候选：落候选池待认领。来源类型取首条引用 kind 作代表。
+    // 多人候选：落候选池待认领。来源类型取首条引用 kind 作代表（审计展示用）。
     let candidate_type = refs.first().map(|r| r.kind).unwrap_or(CandidateKind::User);
     let candidate_ref = refs.first().map(|r| r.value.clone()).unwrap_or_default();
-    let pool = resolved
+    resolved
         .iter()
         .map(|uid| TaskCandidate {
             id: Uuid::new_v4().to_string(),
@@ -4017,8 +5159,7 @@ fn decide_assignment(
             candidate_ref: candidate_ref.clone(),
             resolved_user_id: uid.clone(),
         })
-        .collect();
-    (None, pool)
+        .collect()
 }
 
 /// 为一组用户追加抄送记录（M4.2）。去重：同实例+同节点+同被抄送人只留一条未读，避免重复知会。
@@ -4254,10 +5395,19 @@ fn fire_timer(
 
     if job.cancel_activity {
         // —— 边界·中断型 —— //
-        // 1) 作废宿主令牌承载的未办结任务。
-        snapshot
-            .tasks
-            .retain(|t| t.token_id != job.token_id || t.completed);
+        // 1) 作废宿主令牌承载的未办结任务（P0：CANCELED 标记 + task.canceled[terminate] 留痕）。
+        let doomed_tokens: Vec<String> = vec![job.token_id.clone()];
+        for t in snapshot.tasks.iter_mut() {
+            if doomed_tokens.contains(&t.token_id) && !t.completed {
+                t.completed = true;
+                t.completed_at = Some(now);
+                t.delegation_state = Some("CANCELED".to_string());
+                snapshot.pending_canceled.push(CanceledTask {
+                    task_id: t.id.clone(),
+                    reason: TaskCanceledReason::Terminate,
+                });
+            }
+        }
         // 2) 删宿主令牌的全部定时器作业（含本作业与同宿主的其它边界定时器）。
         snapshot.jobs.retain(|j| j.token_id != job.token_id);
         // 3) 宿主令牌改置于边界事件节点，转 Active（后续 run_to_wait 沿边界出边推进）。
@@ -4483,10 +5633,10 @@ fn read_mi_collection(
 
 /// 办结一个多实例子任务后的处理：计数 → 判 completionCondition → 收口或（顺序）返回待展开元素。
 ///
-/// 收口（scope.finished）：作废本域其余未办结任务与其令牌，留一个「代表令牌」沿 MI 节点
-/// 唯一出边离开并置 Active，交回推进循环。与 M2 join 的「幸存者 + 删兄弟」模式同构。
-/// 顺序或签未收口：**不在此展开**（展开需 async 逐元素解析办理人），返回 `PendingMiExpand`
-/// 交由 `complete_task`（有 `&self`）调 `expand_mi_element` 完成展开（②）。
+/// 收口（scope.finished）：作废本域其余未办结任务（P0：CANCELED 标记 + task.canceled[mi_close]
+/// 留痕）与其令牌，留一个「代表令牌」沿 MI 节点唯一出边离开并置 Active，交回推进循环。
+/// 顺序会签未收口：**不在此展开**（展开需 async 逐元素解析办理人），返回 `PendingMiExpand`
+/// 交由 `complete_task`（有 `&self`）展开下一个元素（配置从域快照取——域级固化，不回查配置）。
 fn complete_mi_task(
     def: &ProcessDefinition,
     snapshot: &mut InstanceSnapshot,
@@ -4501,7 +5651,7 @@ fn complete_mi_task(
     }
 
     // 更新域计数。
-    let (sequential, finished_now, next_element) = {
+    let (sequential, finished_now, serial_pending) = {
         // 用下标定位域，便于与 instance.variables 做不相交字段借用
         // （completionCondition 需同时读实例变量 + nrOf* 计数）。
         let scope_idx = snapshot
@@ -4512,7 +5662,7 @@ fn complete_mi_task(
         snapshot.mi_scopes[scope_idx].completed += 1;
 
         let scope = &snapshot.mi_scopes[scope_idx];
-        // 求值 completionCondition（实例变量 + 注入 nrOf* 计数）。
+        // 求值 completionCondition（实例变量 + 注入 nrOf* 计数；或签缺省条件已在建域时注入）。
         let hit = match &scope.completion_condition {
             Some(cond) => eval_completion_condition(cond, scope, &snapshot.instance.variables)?,
             None => false,
@@ -4522,20 +5672,14 @@ fn complete_mi_task(
         let finished_now = hit || all_done;
 
         let scope = &mut snapshot.mi_scopes[scope_idx];
-        // 顺序模式且未收口：取下一个待展开元素（连同其下标，供 loopCounter/办理人求值）。
-        let next_element = if !finished_now && scope.sequential && scope.next_index < scope.total {
-            let idx = scope.next_index;
-            let el = scope.collection[idx].clone();
-            scope.next_index += 1;
-            Some((el, idx))
-        } else {
-            None
-        };
+        // 顺序模式且未收口：是否还有待展开元素（游标**不在此消耗**——统一由
+        // expand_serial_next 读 cursor 展开/递增，避免双重递增）。
+        let serial_pending = !finished_now && scope.sequential && scope.next_index < scope.total;
 
         if finished_now {
             scope.finished = true;
         }
-        (scope.sequential, finished_now, next_element)
+        (scope.sequential, finished_now, serial_pending)
     };
 
     if finished_now {
@@ -4543,44 +5687,92 @@ fn complete_mi_task(
         finish_mi_scope(def, snapshot, node_bpmn, now)?;
         return Ok(None);
     }
-    if sequential {
-        // —— 顺序或签：算出下一个待展开元素，交回调用方 async 展开（②）—— //
-        if let Some((element, index)) = next_element {
-            let node = def
-                .node_by_bpmn(node_bpmn)
-                .ok_or_else(|| Error::IllegalTokenState(format!("节点 {node_bpmn} 不在定义中")))?;
-            let node_name = node.name.clone();
-            let ut = match &node.kind {
-                NodeKind::UserTask(ut) => ut.clone(),
-                other => {
-                    return Err(Error::MultiInstance(format!(
-                        "节点 {node_bpmn} 非 userTask，实际 {other:?}"
-                    )));
-                }
-            };
-            return Ok(Some(PendingMiExpand {
-                node_bpmn: node_bpmn.to_string(),
-                node_name,
-                ut,
-                element,
-                index,
-            }));
-        }
+    if sequential && serial_pending {
+        // —— 顺序会签：交回调用方 async 展开下一个元素（从域游标读元素，配置取域快照）—— //
+        let node = def
+            .node_by_bpmn(node_bpmn)
+            .ok_or_else(|| Error::IllegalTokenState(format!("节点 {node_bpmn} 不在定义中")))?;
+        let node_name = node.name.clone();
+        let cfg: NodeApproval = snapshot
+            .mi_scopes
+            .iter()
+            .find(|s| s.node_bpmn_id == node_bpmn)
+            .and_then(|s| s.approval.as_ref())
+            .ok_or_else(|| {
+                Error::MultiInstance(format!(
+                    "节点 {node_bpmn} 的在途审批域缺配置快照（存量域不支持懒展开，请管理员跳转处理）"
+                ))
+            })
+            .and_then(|raw| serde_json::from_value(raw.clone()).map_err(ser_snap_err))?;
+        return Ok(Some(PendingMiExpand {
+            node_bpmn: node_bpmn.to_string(),
+            node_name,
+            cfg,
+        }));
     }
     // 并行会签且未收口：其余兄弟任务仍在等待，无需动作。
     Ok(None)
 }
 
-/// 顺序或签「待展开的下一个子实例」——由 `complete_mi_task` 算出、`complete_task` async 展开（②）。
+/// 顺序会签「有待展开元素」信号——由 `complete_mi_task` 给出、`complete_task` 交
+/// `expand_serial_next` 展开下一元素（元素与下标由域游标统一消费）。
 struct PendingMiExpand {
     node_bpmn: String,
     node_name: Option<String>,
-    ut: UserTask,
-    element: Value,
-    index: usize,
+    /// 域创建时刻固化的审批配置（域级固化，不回查）。
+    cfg: NodeApproval,
 }
 
-/// 收口一个多实例域：清理本域残留（未办结任务作废、其令牌删除），留一个代表令牌沿 MI
+/// 作废一个 MI 域内全部未办结任务（P0 统一口径）：completed=true + delegation_state=CANCELED
+/// + pending_canceled 留痕（reason 随调用方），令牌删除，挂在其令牌上的定时器一并清理。
+fn cancel_scope_tasks(
+    snapshot: &mut InstanceSnapshot,
+    node_bpmn: &str,
+    reason: TaskCanceledReason,
+    now: DateTime<Utc>,
+) {
+    let canceled_token_ids: Vec<String> = snapshot
+        .tasks
+        .iter()
+        .filter(|t| t.node_bpmn_id == node_bpmn && !t.completed)
+        .map(|t| t.token_id.clone())
+        .collect();
+    for t in snapshot.tasks.iter_mut() {
+        if t.node_bpmn_id == node_bpmn && !t.completed {
+            t.completed = true;
+            t.completed_at = Some(now);
+            t.delegation_state = Some("CANCELED".to_string());
+            snapshot.pending_canceled.push(CanceledTask {
+                task_id: t.id.clone(),
+                reason,
+            });
+        }
+    }
+    snapshot
+        .tokens
+        .retain(|t| !canceled_token_ids.contains(&t.id));
+    snapshot
+        .jobs
+        .retain(|j| !canceled_token_ids.contains(&j.token_id));
+}
+
+/// 实例级统一作废口径（P0）：全部未办结任务 CANCELED 化（终止/错误子流程/定时器中断等
+/// 实例级终止场景；逐路径 cancel_process / withdraw / jump 各自带 reason 调用）。
+fn cancel_all_open_tasks(snapshot: &mut InstanceSnapshot, reason: TaskCanceledReason, now: DateTime<Utc>) {
+    for t in snapshot.tasks.iter_mut() {
+        if !t.completed {
+            t.completed = true;
+            t.completed_at = Some(now);
+            t.delegation_state = Some("CANCELED".to_string());
+            snapshot.pending_canceled.push(CanceledTask {
+                task_id: t.id.clone(),
+                reason,
+            });
+        }
+    }
+}
+
+/// 收口一个多实例域：作废本域残留（未办结任务 CANCELED 化、其令牌删除），留一个代表令牌沿 MI
 /// 节点唯一出边离开并置 Active。
 fn finish_mi_scope(
     def: &ProcessDefinition,
@@ -4588,22 +5780,8 @@ fn finish_mi_scope(
     node_bpmn: &str,
     now: DateTime<Utc>,
 ) -> Result<()> {
-    // 收集本域仍未办结的任务，及其令牌 id。
-    let leftover_token_ids: Vec<String> = snapshot
-        .tasks
-        .iter()
-        .filter(|t| t.node_bpmn_id == node_bpmn && !t.completed)
-        .map(|t| t.token_id.clone())
-        .collect();
-
-    // 作废未办结任务（从活动任务集移除）。
-    snapshot
-        .tasks
-        .retain(|t| t.node_bpmn_id != node_bpmn || t.completed);
-    // 删除这些作废任务对应的令牌。
-    snapshot
-        .tokens
-        .retain(|t| !leftover_token_ids.contains(&t.id));
+    // 作废本域仍未办结的任务（CANCELED 标记 + task.canceled[mi_close] 留痕），删其令牌。
+    cancel_scope_tasks(snapshot, node_bpmn, TaskCanceledReason::MiClose, now);
 
     // 代表令牌沿 MI 节点唯一出边离开。
     let node = def
@@ -4626,6 +5804,15 @@ fn finish_mi_scope(
         updated_at: now,
     });
     Ok(())
+}
+
+/// 域收口条件是否命中（建域后逐元素 Auto / complete_mi_task 共用）：显式条件求值；
+/// 自然完成（completed >= total）由调用方与条件命中合并判定。
+fn scope_condition_hit(scope: &MiScope, instance_vars: &Variables) -> Result<bool> {
+    match &scope.completion_condition {
+        Some(cond) => eval_completion_condition(cond, scope, instance_vars),
+        None => Ok(false),
+    }
 }
 
 /// 求值 completionCondition：以实例变量为底，叠加 MiScope 的 nrOf* 计数再求值。

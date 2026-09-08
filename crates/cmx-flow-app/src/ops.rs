@@ -68,10 +68,12 @@ pub async fn query_instances(Json(req): Json<InstancesQuery>) -> Result<Json<Api
         .await
         .map_err(msg_err)?;
     let defs = rt.definitions.read().await;
+    // P0：表单投影改走审批定义 FormMap（批量预解析）。
+    let forms = crate::handlers::form_map_pub(&rt, &page.rows).await;
     let items: Vec<Value> = page
         .rows
         .iter()
-        .map(|t| crate::handlers::raw_todo_json(t, &defs))
+        .map(|t| crate::handlers::raw_todo_json(t, &defs, &forms))
         .collect();
     let (pno, psize) = f.norm();
     Ok(Json(ApiResp::ok(json!({

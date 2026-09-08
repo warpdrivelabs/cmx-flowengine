@@ -37,7 +37,7 @@ const CC_BPMN: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
   <process id="pg_cc_approve" name="PG抄送审批" isExecutable="true">
     <startEvent id="start"/>
     <sequenceFlow id="s0" sourceRef="start" targetRef="review"/>
-    <userTask id="review" name="经理审批" flowable:assignee="mgr" cmx:cc="user(u_boss_a), user(u_boss_b)"/>
+    <userTask id="review" name="经理审批"/>
     <sequenceFlow id="s1" sourceRef="review" targetRef="done"/>
     <endEvent id="done"/>
   </process>
@@ -96,6 +96,7 @@ async fn pg_node_cc_persists_and_queryable() {
     store.ensure_schema().await.expect("建表应成功");
     let def = compile(CC_BPMN).unwrap();
     let mut engine = Engine::new(store);
+    cmx_flow_tests::install_approval(&mut engine, &[("pg_cc_approve", &[cmx_flow_tests::spec("review", "user(mgr)").mi("single", "", "", "")])]);
     engine.set_resolver(Arc::new(UserOnlyResolver));
     engine.deploy(def).unwrap();
 

@@ -18,7 +18,7 @@
     <bpmn:startEvent id="start" name="提交报销"/>
     <bpmn:sequenceFlow id="f0" sourceRef="start" targetRef="mgr"/>
 
-    <bpmn:userTask id="mgr" name="部门经理审批" flowable:assignee="部门经理"/>
+    <bpmn:userTask id="mgr" name="部门经理审批"/>
     <bpmn:sequenceFlow id="f1" sourceRef="mgr" targetRef="call_fin"/>
 
     <bpmn:callActivity id="call_fin" name="财务复核(按组织路由)" cmx:calledKey="fin_review">
@@ -29,7 +29,7 @@
     </bpmn:callActivity>
     <bpmn:sequenceFlow id="f2" sourceRef="call_fin" targetRef="cashier"/>
 
-    <bpmn:userTask id="cashier" name="出纳打款" flowable:assignee="出纳"/>
+    <bpmn:userTask id="cashier" name="出纳打款"/>
     <bpmn:sequenceFlow id="f3" sourceRef="cashier" targetRef="done"/>
 
     <bpmn:endEvent id="done" name="报销完成"/>

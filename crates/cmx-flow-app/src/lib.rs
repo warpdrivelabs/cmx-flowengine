@@ -20,6 +20,7 @@
 //!   - **GET 例外清单**——仅 `/metrics`（Prometheus 惯例）与 SSE 端点 `/events`、
 //!     `/design/collab`（EventSource 只能 GET，技术限制）。
 
+pub mod approval;
 pub mod auth;
 pub mod ops;
 pub mod biz_link;
@@ -121,6 +122,18 @@ where
 {
     use handlers as h;
     vec![
+        // —— 审批定义（P0：组织 × 流程维度配置；全族 ops 权限） ——
+        RouteDef { method: RouteMethod::Post, path: "/approval-defs/orgs", tag: "审批定义", summary: "组织扁平行列表（组树用）", mr: post(crate::approval::list_approval_orgs), body: "" },
+        RouteDef { method: RouteMethod::Post, path: "/approval-defs/flows", tag: "审批定义", summary: "已发布流程列表（关键字过滤 + 任一组织配置徽标）", mr: post(crate::approval::list_approval_flows), body: "{keyword?}" },
+        RouteDef { method: RouteMethod::Post, path: "/approval-defs/detail", tag: "审批定义", summary: "取 (defKey, orgId) 激活（或指定历史）版本内容", mr: post(crate::approval::approval_detail), body: "{defKey, orgId, version?}" },
+        RouteDef { method: RouteMethod::Post, path: "/approval-defs/coverage", tag: "审批定义", summary: "继承解析预览：每节点生效配置来自哪个组织", mr: post(crate::approval::approval_coverage), body: "{defKey, orgId}" },
+        RouteDef { method: RouteMethod::Post, path: "/approval-defs/startable", tag: "审批定义", summary: "发起预览（双口径：orgId→逐节点 / 缺省→任一组织 EXISTS）", mr: post(crate::approval::approval_startable), body: "{defKey, orgId?}" },
+        RouteDef { method: RouteMethod::Post, path: "/approval-defs/save", tag: "审批定义", summary: "保存（整体新版本+激活；服务端身份审计）", mr: post(crate::approval::approval_save), body: "{defKey, orgId, content:{nodes}, note?}" },
+        RouteDef { method: RouteMethod::Post, path: "/approval-defs/versions/list", tag: "审批定义", summary: "修改记录（版本列表即审计视图）", mr: post(crate::approval::approval_versions_list), body: "{defKey, orgId}" },
+        RouteDef { method: RouteMethod::Post, path: "/approval-defs/versions/activate", tag: "审批定义", summary: "激活历史版本（回滚）", mr: post(crate::approval::approval_activate_version), body: "{defKey, orgId, version}" },
+        RouteDef { method: RouteMethod::Post, path: "/approval-defs/delete", tag: "审批定义", summary: "删除该组织对该流程的审批定义", mr: post(crate::approval::approval_delete), body: "{defKey, orgId}" },
+        RouteDef { method: RouteMethod::Post, path: "/approval-defs/dangling", tag: "审批定义", summary: "悬空对账（组织树已删除但配置残留）", mr: post(crate::approval::approval_dangling), body: "" },
+        RouteDef { method: RouteMethod::Post, path: "/tasks/removesign", tag: "任务", summary: "减签（P0/D5：减某人+连带其下游，恢复被挂起任务；reason 必填）", mr: post(h::remove_sign_task), body: "{taskId, instanceId, fromUser, toUser, reason}" },
         // —— 定义（设计器：草稿/发布/装载） ——
         RouteDef { method: RouteMethod::Post, path: "/definitions/list", tag: "定义", summary: "引擎已装载定义列表（画图用）", mr: post(h::get_definitions), body: "" },
         RouteDef { method: RouteMethod::Post, path: "/design/definitions", tag: "定义", summary: "设计器定义列表（草稿+已发布，含版本序列）", mr: post(h::list_design_definitions), body: "" },

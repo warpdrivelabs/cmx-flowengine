@@ -36,7 +36,7 @@ fn bpmn(error_ref: &str, with_boundary: bool) -> String {
     let boundary = if with_boundary {
         r#"<boundaryEvent id="onErr" attachedToRef="svc"><errorEventDefinition errorRef="E_RISK"/></boundaryEvent>
            <sequenceFlow id="sb" sourceRef="onErr" targetRef="bhandle"/>
-           <userTask id="bhandle" name="边界处理" flowable:assignee="bops"/>
+           <userTask id="bhandle" name="边界处理"/>
            <sequenceFlow id="sb2" sourceRef="bhandle" targetRef="endB"/>
            <endEvent id="endB"/>"#
     } else {
@@ -51,14 +51,14 @@ fn bpmn(error_ref: &str, with_boundary: bool) -> String {
     <sequenceFlow id="s0" sourceRef="start" targetRef="svc"/>
     <serviceTask id="svc" name="风控调用" flowable:class="extCall"/>
     <sequenceFlow id="s1" sourceRef="svc" targetRef="approve"/>
-    <userTask id="approve" name="正常审批" flowable:assignee="user1"/>
+    <userTask id="approve" name="正常审批"/>
     <sequenceFlow id="s2" sourceRef="approve" targetRef="end"/>
     <endEvent id="end"/>
     {boundary}
     <subProcess id="evsub" triggeredByEvent="true">
       <startEvent id="estart"><errorEventDefinition {error_ref}/></startEvent>
       <sequenceFlow id="es0" sourceRef="estart" targetRef="handle"/>
-      <userTask id="handle" name="异常处理" flowable:assignee="ops"/>
+      <userTask id="handle" name="异常处理"/>
       <sequenceFlow id="es1" sourceRef="handle" targetRef="endH"/>
       <endEvent id="endH"/>
     </subProcess>
@@ -70,6 +70,7 @@ fn bpmn(error_ref: &str, with_boundary: bool) -> String {
 async fn run(xml: &str, del: impl JavaDelegate + 'static) -> (InMemoryStore, String) {
     let store = InMemoryStore::new();
     let mut engine = Engine::new(store.clone());
+    cmx_flow_tests::install_approval(&mut engine, &[("a3", &[cmx_flow_tests::spec("approve", "user(user1)").mi("single", "", "", ""), cmx_flow_tests::spec("handle", "user(ops)").mi("single", "", "", ""), cmx_flow_tests::spec("bhandle", "user(bops)").mi("single", "", "", "")])]);
     engine.deploy(compile(xml).expect("编译")).expect("部署");
     engine.register_delegate("extCall", del);
     let started = engine

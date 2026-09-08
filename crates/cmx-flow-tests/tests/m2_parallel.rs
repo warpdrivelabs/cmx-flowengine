@@ -21,8 +21,8 @@ const PARALLEL_BPMN: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
     <parallelGateway id="fork" name="分发"/>
     <sequenceFlow id="s1" sourceRef="fork" targetRef="finance"/>
     <sequenceFlow id="s2" sourceRef="fork" targetRef="legal"/>
-    <userTask id="finance" name="财务审批" flowable:assignee="cfo"/>
-    <userTask id="legal" name="法务审批" flowable:assignee="counsel"/>
+    <userTask id="finance" name="财务审批"/>
+    <userTask id="legal" name="法务审批"/>
     <sequenceFlow id="s3" sourceRef="finance" targetRef="join"/>
     <sequenceFlow id="s4" sourceRef="legal" targetRef="join"/>
     <parallelGateway id="join" name="合流"/>
@@ -34,7 +34,8 @@ const PARALLEL_BPMN: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 fn build() -> (Engine<InMemoryStore>, InMemoryStore) {
     let store = InMemoryStore::new();
     let def = compile(PARALLEL_BPMN).expect("并行会签应能编译");
-    let engine = Engine::new(store.clone());
+    let mut engine = Engine::new(store.clone());
+    cmx_flow_tests::install_approval(&mut engine, &[("parallel_sign", &[cmx_flow_tests::spec("finance", "user(cfo)").mi("single", "", "", ""), cmx_flow_tests::spec("legal", "user(counsel)").mi("single", "", "", "")])]);
     engine.deploy(def).expect("部署应成功");
     (engine, store)
 }

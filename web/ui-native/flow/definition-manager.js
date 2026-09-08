@@ -36,6 +36,7 @@ function initState () {
     keyword: '', state: '',
     rows: [], total: 0, page: 1, pageSize: 20,
     grid: null, vgrid: null,
+    approvalChecked: {},   // P0 §5.7：defKey → boolean（是否被任一组织配置了审批定义，EXISTS 口径）；查询失败 = 无键（未知，不显示徽标）
     detail: null,          // 详情视图当前定义（null = 列表视图）
     detailVersions: [],
   }
@@ -121,6 +122,28 @@ async function loadRows (st) {
   const d = (await apiPost('/api/flow/definitions/query', body)) || {}
   st.rows = d.rows || []
   st.total = Number(d.total) || 0
+  // P0 §5.7：列表就绪后批量并发查「是否被任一组织配置审批定义」（刷新列表即重查，覆盖缓存）。
+  await checkApprovalDefs(st)
+}
+
+// P0 §5.7「未被任何组织配置审批」徽标数据源：对当前页**已发布**定义批量并发
+// POST /api/flow/approval-defs/startable（body 只带 {defKey}、不传 orgId = 任一组织 EXISTS 口径，
+// 与后端双口径注释一致）；响应 data = { defKey, anyOrgConfigured }（apiPost 已解包 data 层）。
+// Promise.allSettled 防单点失败卡整表；失败/异常响应 = 未知（删缓存键，不显示徽标）；
+// 结果按 defKey 缓存 st.approvalChecked，每次刷新列表重查覆盖。
+async function checkApprovalDefs (st) {
+  const targets = (st.rows || []).filter((r) => r && r.key && r.state === 'PUBLISHED')
+  if (!targets.length) return
+  const rs = await Promise.allSettled(targets.map((r) =>
+    apiPost('/api/flow/approval-defs/startable', { defKey: r.key })))
+  targets.forEach((r, i) => {
+    const v = rs[i]
+    if (v.status === 'fulfilled' && v.value && typeof v.value.anyOrgConfigured === 'boolean') {
+      st.approvalChecked[r.key] = v.value.anyOrgConfigured
+    } else {
+      delete st.approvalChecked[r.key]  // 单点失败 = 未知：宁缺毋滥，不显示徽标
+    }
+  })
 }
 
 async function loadVersions (st, key) {
@@ -202,6 +225,27 @@ function detailHtml (st) {
 
 // ————————————————————— grid —————————————————————
 
+// 「未配审批」徽标悬停提示（P0 §5.7 文案）。
+const APPROVAL_WARN_TITLE = '该流程尚未被任何组织配置审批对象，发起将被提交闸拦截；请到【审批定义】工作台配置'
+// 徽标单元格渲染（display.render 逃生舱 → 自定义 VNode，可挂 title 悬停提示）：
+// 仅「已发布 + 确认 anyOrgConfigured=false」时显示；草稿 / 已配置 / 查询未知（失败无缓存键）不显示。
+// 色值全部 var(--sap*) 派生（UI5 暗色 / Neo 皮肤双兼容，零硬编码；#xxx 仅作 var() fallback）。
+function approvalBadgeHtml (h, row, st) {
+  if (!row || row.state !== 'PUBLISHED') return ''
+  if (st.approvalChecked[row.key] !== false) return ''
+  return h('span', {
+    class: 'cmx-cell-badge',
+    title: APPROVAL_WARN_TITLE,
+    style: {
+      display: 'inline-block', padding: '1px 8px', borderRadius: '10px',
+      fontSize: '.75rem', lineHeight: '1.4', whiteSpace: 'nowrap',
+      color: 'var(--sapNeutralTextColor, var(--sapContent_LabelColor, #6a6d70))',
+      background: 'color-mix(in srgb, var(--sapNeutralTextColor, #6a6d70) 10%, transparent)',
+      border: '1px solid color-mix(in srgb, var(--sapNeutralTextColor, #6a6d70) 30%, transparent)',
+    },
+  }, '未配审批')
+}
+
 function buildGrid (host, st) {
   const C = cmx()
   const root = hostRoot(host); if (!root) return
@@ -219,6 +263,9 @@ function buildGrid (host, st) {
     new C.CmxColumn({ id: 'name', caption: '名称', dataType: 'VARCHAR', width: '170px' }),
     new C.CmxColumn({ id: 'groupName', caption: '分组', dataType: 'VARCHAR', width: '120px' }),
     new C.CmxColumn({ id: 'state_text', caption: '状态', dataType: 'VARCHAR', width: '90px' }),
+    // P0 §5.7：「未配审批」灰色警示徽标列（display.render 自定义 VNode；数据源 checkApprovalDefs）。
+    new C.CmxColumn({ id: 'approval_text', caption: '审批配置', dataType: 'VARCHAR', width: '96px',
+      display: { render: (h, props) => approvalBadgeHtml(h, props && props.model, st) } }),
     new C.CmxColumn({ id: 'ver_text', caption: '当前版本', dataType: 'VARCHAR', width: '90px' }),
     new C.CmxColumn({ id: 'updatedAt', caption: '更新时间', dataType: 'VARCHAR', width: '150px' }),
     new C.CmxColumn({ id: '_action', caption: '操作', dataType: 'VARCHAR', width: '240px', frozen: 'right', edit: { mode: 'readonly' },

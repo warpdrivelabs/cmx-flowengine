@@ -17,7 +17,7 @@ const BPMN: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
   <process id="approve" name="审批" isExecutable="true">
     <startEvent id="start"/>
     <sequenceFlow id="s0" sourceRef="start" targetRef="review"/>
-    <userTask id="review" name="审批" flowable:assignee="张三"/>
+    <userTask id="review" name="审批"/>
     <sequenceFlow id="s1" sourceRef="review" targetRef="done"/>
     <endEvent id="done"/>
   </process>
@@ -26,7 +26,8 @@ const BPMN: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 async fn start() -> (Engine<InMemoryStore>, InMemoryStore, String, String) {
     let store = InMemoryStore::new();
     let def = compile(BPMN).expect("应能编译");
-    let engine = Engine::new(store.clone());
+    let mut engine = Engine::new(store.clone());
+    cmx_flow_tests::install_approval(&mut engine, &[("approve", &[cmx_flow_tests::spec("review", "user(张三)").mi("single", "", "", "")])]);
     engine.deploy(def).expect("部署应成功");
     let s = engine
         .start_process("approve", Variables::new(), None)

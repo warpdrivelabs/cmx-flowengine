@@ -23,7 +23,7 @@
     <bpmn:startEvent id="start" name="提交报销"/>
     <bpmn:sequenceFlow id="f0" sourceRef="start" targetRef="dept_manager"/>
 
-    <bpmn:userTask id="dept_manager" name="部门经理初审" flowable:assignee="部门经理"/>
+    <bpmn:userTask id="dept_manager" name="部门经理初审"/>
     <bpmn:sequenceFlow id="f1" sourceRef="dept_manager" targetRef="gw_amount"/>
 
     <bpmn:exclusiveGateway id="gw_amount" name="金额判断" default="f_small"/>
@@ -33,11 +33,8 @@
     </bpmn:sequenceFlow>
     <bpmn:sequenceFlow id="f_small" sourceRef="gw_amount" targetRef="done"/>
 
-    <bpmn:userTask id="finance_sign" name="财务会签" flowable:assignee="${approver}">
-      <bpmn:multiInstanceLoopCharacteristics isSequential="false"
-           flowable:collection="approvers" flowable:elementVariable="approver">
-        <bpmn:completionCondition>${nrOfCompletedInstances/nrOfInstances &gt;= 0.5}</bpmn:completionCondition>
-      </bpmn:multiInstanceLoopCharacteristics>
+    <bpmn:userTask id="finance_sign" name="财务会签">
+      
     </bpmn:userTask>
     <bpmn:sequenceFlow id="f2" sourceRef="finance_sign" targetRef="done"/>
 

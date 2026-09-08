@@ -19,7 +19,7 @@ const SRC: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
   <process id="mig_v1" isExecutable="true">
     <startEvent id="start"/>
     <sequenceFlow id="s0" sourceRef="start" targetRef="review"/>
-    <userTask id="review" name="审核v1" flowable:assignee="u1"/>
+    <userTask id="review" name="审核v1"/>
     <sequenceFlow id="s1" sourceRef="review" targetRef="end"/>
     <endEvent id="end"/>
   </process>
@@ -32,9 +32,9 @@ const TGT: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
   <process id="mig_v2" isExecutable="true">
     <startEvent id="start"/>
     <sequenceFlow id="s0" sourceRef="start" targetRef="approve"/>
-    <userTask id="approve" name="审批v2" flowable:assignee="u1"/>
+    <userTask id="approve" name="审批v2"/>
     <sequenceFlow id="s1" sourceRef="approve" targetRef="extra"/>
-    <userTask id="extra" name="附加环节" flowable:assignee="u2"/>
+    <userTask id="extra" name="附加环节"/>
     <sequenceFlow id="s2" sourceRef="extra" targetRef="end"/>
     <endEvent id="end"/>
   </process>
@@ -42,7 +42,8 @@ const TGT: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 
 async fn setup() -> (Engine<InMemoryStore>, InMemoryStore, String) {
     let store = InMemoryStore::new();
-    let engine = Engine::new(store.clone());
+    let mut engine = Engine::new(store.clone());
+    cmx_flow_tests::install_approval(&mut engine, &[("mig_v1", &[cmx_flow_tests::spec("review", "user(u1)").mi("single", "", "", "")]), ("mig_v2", &[cmx_flow_tests::spec("approve", "user(u1)").mi("single", "", "", ""), cmx_flow_tests::spec("extra", "user(u2)").mi("single", "", "", "")])]);
     engine.deploy(compile(SRC).expect("编译src")).expect("部署src");
     engine.deploy(compile(TGT).expect("编译tgt")).expect("部署tgt");
     let started = engine

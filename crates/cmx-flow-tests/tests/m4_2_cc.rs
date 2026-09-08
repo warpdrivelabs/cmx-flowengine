@@ -48,7 +48,7 @@ const CC_BPMN: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
   <process id="cc_approve" name="抄送审批" isExecutable="true">
     <startEvent id="start"/>
     <sequenceFlow id="s0" sourceRef="start" targetRef="review"/>
-    <userTask id="review" name="经理审批" flowable:assignee="mgr" cmx:cc="role(dept_head)"/>
+    <userTask id="review" name="经理审批"/>
     <sequenceFlow id="s1" sourceRef="review" targetRef="done"/>
     <endEvent id="done"/>
   </process>
@@ -58,6 +58,7 @@ fn engine_for(bpmn: &str, resolver: FakeResolver) -> (Engine<InMemoryStore>, InM
     let store = InMemoryStore::new();
     let def = compile(bpmn).expect("应能编译");
     let mut engine = Engine::new(store.clone());
+    cmx_flow_tests::install_approval(&mut engine, &[("cc_approve", &[cmx_flow_tests::spec("review", "user(mgr)").cc("role(dept_head)").mi("single", "", "", "")]), ("plain", &[cmx_flow_tests::spec("t", "user(mgr)").mi("single", "", "", "")])]);
     engine.deploy(def).expect("部署应成功");
     engine.set_resolver(Arc::new(resolver));
     (engine, store)
@@ -227,7 +228,7 @@ async fn no_cc_when_node_has_no_cc_expr() {
       <process id="plain" isExecutable="true">
         <startEvent id="s"/>
         <sequenceFlow id="f0" sourceRef="s" targetRef="t"/>
-        <userTask id="t" flowable:assignee="mgr"/>
+        <userTask id="t"/>
         <sequenceFlow id="f1" sourceRef="t" targetRef="done"/>
         <endEvent id="done"/>
       </process></definitions>"#;

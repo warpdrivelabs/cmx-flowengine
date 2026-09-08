@@ -105,6 +105,10 @@ pub struct FlowRuntime {
     pub var_history_store: Arc<PgVarHistoryStore>,
     /// 已注册的自分级路由维度字典（RD2）：供 /flow/dimensions 列举 + 维度条目读取。org 内建不在内。
     pub dimension_specs: Arc<Vec<DimRegistration>>,
+    /// 审批定义组织图（P0）：IAM 库直连 + 祖先链 TTL 缓存（工作台/保存校验/悬空对账共用）。
+    pub org_graph: Arc<crate::approval::PgOrgGraph>,
+    /// 审批定义运行时解析器（P0）：继承解析 + D1 生效组织链（引擎已注入同一实例）。
+    pub approval_resolver: Arc<crate::approval::PgApprovalResolver>,
     /// 本运行时所属租户（供后台任务/日志标识）。
     pub tenant: String,
 }
@@ -249,11 +253,23 @@ async fn build_for(
         .await
         .map_err(|e| bridge(format!("流程定义建表失败: {e}")))?;
 
+    // P0 审批定义域：两表自举（租户运行态库）+ 组织图（IAM 库，TTL 缓存）。失败仅告警
+    // （表可能已由迁移建好）；解析器注入失败等于审批定义功能不可用——建表失败必须显式暴露。
+    if let Err(e) = crate::approval::ensure_schema().await {
+        tracing::warn!(error = %e, "审批定义表自举失败（继续启动；保存/解析将报错）");
+    }
+    let org_graph = Arc::new(crate::approval::PgOrgGraph::new());
+
     // 2) 引擎：按适配器配置注入候选人 resolver + 子流程 router + serviceTask delegate。
     //    mode(mock|http|pg) 从环境变量选（AdapterConfig::from_env），**默认全 pg**——与抽核前
     //    写死 Pg* 注入等价，故平台内嵌与既有测试零回归。独立微服务显式设 =http/=mock。
     let cfg = AdapterConfig::from_env();
     let mut engine = Engine::new(store);
+
+    // P0：审批定义解析器注入引擎（提交闸 + 继承解析 + D1 生效组织链生效）。
+    let approval_resolver = Arc::new(crate::approval::PgApprovalResolver::new(org_graph.clone()));
+    engine.set_approval_resolver(approval_resolver.clone());
+    tracing::info!("审批定义解析器已注入引擎（提交闸 + 继承解析生效）");
 
     // 候选人解析（身份）：**先看 local 模式**（可选内建身份模块，fid_* 表）——独立部署且无外部
     // IAM 时用。未设 local 则退回适配器 mode(pg 默认/http/mock)，行为与 P0 前完全一致（零回归）。
@@ -558,6 +574,8 @@ async fn build_for(
         decision_store: Arc::new(decision_store),
         var_history_store: Arc::new(var_history_store),
         dimension_specs: Arc::new(dim_regs),
+        org_graph,
+        approval_resolver,
         tenant: tenant.to_string(),
     })
 }
@@ -922,7 +940,9 @@ pub async fn spawn_incident_retry() -> crate::resp::Result<()> {
                 .filter_map(|cell| cell.get().cloned())
                 .collect();
             for rt in rts {
-                // 取该租户库 OPEN incident 的实例 id（每轮限 20）。
+                // 取该租户库 OPEN incident 的实例 id（每轮限 20）。P0：config_missing 类
+                // （审批定义缺失/auto_pass 成环）不自动重试——配置不修重试必然再失败，仅人工
+                // retry-incident；resolve_empty 保留自动重试（组织数据修复后可自愈）。
                 let db_id = crate::tenancy::TenancyConfig::global().flow_db_id(&rt.tenant);
                 // DISTINCT + ORDER BY 非选择列在 PG 报错（审查 O-01）：聚合等价改写，
                 // 最旧 OPEN 优先（FIFO）；失败必须可见——静默 continue 会让该功能整体失效零信号。
@@ -930,7 +950,8 @@ pub async fn spawn_incident_retry() -> crate::resp::Result<()> {
                     &db_id,
                     None,
                     "SELECT instance_id FROM cmx_flow_incident \
-                     WHERE state = 'OPEN' GROUP BY instance_id \
+                     WHERE state = 'OPEN' AND reason NOT LIKE 'config_missing:%' \
+                     GROUP BY instance_id \
                      ORDER BY max(updated_at) LIMIT 20",
                     "flow_incident_retry_scan",
                 )

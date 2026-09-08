@@ -87,6 +87,15 @@ serviceTask delegate 返回 Err
 
 > 数据准确性说明：`__incident` 实际形状是 `{reason, retries}`（源码注释里提到的 `lastAt` 字段实际不存在）。
 
+### 审批相关 reason 前缀（P0）
+
+审批定义抽离后，提交闸/空审批人产生的 Incident，`reason` 带分类前缀——告警与自动重试按前缀区分处置方式：
+
+| 前缀 | 含义 | 恢复方式 |
+|------|------|---------|
+| `config_missing:` | 配置缺失（如空审批人策略 = ASSIGN 但未配有效兜底人）。**自动重试应排除**——`[flow] incident_auto_retry_secs` 的自动重试已内置排除该前缀 | 审批定义工作台补配 → `retry-incident` |
+| `resolve_empty:` | 审批对象解析为空（如角色无人、组织无领导；emptyPolicy=INCIDENT） | 修组织/身份数据 → `retry-incident` 恢复（自动重试保留该类，数据修复后可自愈） |
+
 ### 重试
 
 ```bash
@@ -269,7 +278,10 @@ timers/trigger  ──► 推进到期定时器（中断型移令牌/非中断�
 | 实例卡住不动 | 看 `tokens[].state`：`WAITING`=等办理；`INCIDENT`=serviceTask 失败（看 `incidents`）；`WAITING_MESSAGE`=等外部消息（`correlate`）；`WAITING_SUBFLOW`=等子流程（看 children） |
 | serviceTask 一直失败 | `incidents[].reason` 定位；修依赖或 `set-variables` 后 `retry-incident` |
 | 定时器不触发 | 确认 poller 在跑（日志）或手动 `POST /timers/trigger`；检查 `jobs[].dueAt` |
-| 审批人为空 | 候选人解析出 0 人 → 回退静态 assignee 也为空；查身份模式（`/identity/mode`）与数据（见 [04](04-organization-and-identity.md)） |
+| 发起报 `ApprovalGateMissing`（400） | 审批定义没配全：msg 已列全缺失节点清单，去「流程管理 → 审批定义」工作台补配（发起前可用 `POST /approval-defs/startable` 预检，见 [06 §6.8](06-rest-api-reference.md)） |
+| 审批人为空 | P0 起按节点 `emptyPolicy` 处置：INCIDENT 停故障态（reason 带 `resolve_empty:` / `config_missing:` 前缀，见 §9.5）/ AUTO_PASS 留痕 / ASSIGN 转兜底人；查该组织审批定义配置与身份数据（见 [04 §4.10](04-organization-and-identity.md)） |
+| 审批定义改了没生效 | 流程级保存即激活；但**组织祖先链有 TTL 60s 缓存**——组织树变更后继承关系传播 ≤60s |
+| 已办里出现「已作废」任务 | P0 统一作废口径：`delegationState=CANCELED` 保留行（或签收口/减签/驳回否决/管理员/撤回/终止），见 [07 §7.13](07-task-operations.md) |
 | 网关走错分支 | 用 `/conditions/eval` 代入实例变量试算条件（见 [05](05-conditions-and-decisions.md)） |
 | 想跳过某环节 | 单实例用 `jump`；批量/结构性改动应改定义重发布 |
 
@@ -355,3 +367,12 @@ curl -s -X POST "$BASE/event-deliveries/skip"  -H "$H" -H "$AUTH" -d '{"ids": [4
   env 种子导入（`FLOW_WEBHOOK_TARGETS` / `FLOW_WEBHOOK_SIGNING_KEY`）均已删除（2026-09-02），
   outbox 为唯一投递链路、无回退开关。存量 `source='env'` 种子行照常工作，建议在管理页改配
   每订阅独立密钥并同步接收端。
+
+## 9.15 审批定义运维（P0 抽离）
+
+审批配置抽离为「流程 def_key × 组织 org_id」维度后的运维面（模型见 [04 §4.10](04-organization-and-identity.md)）：
+
+- **覆盖面（coverage）与悬空对账**：入口在审批定义工作台（门户菜单「流程管理 → 审批定义」）**顶栏**——coverage 逐节点展示生效配置来源组织（`resolvedFromOrg`）；悬空对账列出组织已删除但配置残留的 `(defKey, orgId)`（组织树在 IAM 库、跨库无外键，悬空是合法状态，需人工处置或清理）。
+- **`mi_scope.approval` 快照列**：多实例域创建时刻固化的 NodeApproval 配置快照（串行会签懒展开、并行域中断续展开从域快照取配置，不回查审批定义）——调试/审计用；存量域为 NULL（不支持懒展开恢复，需管理员跳转处理）。
+- **`hi_task.delegation_state` 列**：统一作废口径的归档投影——作废任务 `completed=true + 'CANCELED'` 保留行随归档入历史（细分原因看 `task.canceled` 事件），已办中心可区分「真实办结」与「被作废」。
+- **Incident 前缀与自动重试**：`config_missing:`（配置缺失）类不参与自动重试（见 §9.5）；`resolve_empty:` 类保留自动重试，组织数据修复后可自愈。

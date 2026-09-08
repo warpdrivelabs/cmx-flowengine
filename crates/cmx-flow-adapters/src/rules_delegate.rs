@@ -187,11 +187,10 @@ impl RulesEngineDelegate {
             "logId": data.get("logId").cloned().unwrap_or(Value::Null),
             "timingUs": data.get("timingUs").cloned().unwrap_or(Value::Null),
         });
-        if self.trace_persist == TracePersist::Full {
-            if let Some(trace) = data.get("trace") {
+        if self.trace_persist == TracePersist::Full
+            && let Some(trace) = data.get("trace") {
                 entry["trace"] = trace.clone();
             }
-        }
         // 追加进 __decisions 数组（保留同实例多次决策的顺序）。
         let mut arr = match ctx.variables.get("__decisions") {
             Some(Value::Array(a)) => a.clone(),

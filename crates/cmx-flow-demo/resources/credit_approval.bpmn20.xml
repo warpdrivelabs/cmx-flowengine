@@ -21,7 +21,7 @@
                       flowable:delegateExpression="${riskDelegate}"/>
     <bpmn:sequenceFlow id="f1" sourceRef="calc_risk" targetRef="manager"/>
 
-    <bpmn:userTask id="manager" name="客户经理初审" flowable:assignee="经理"/>
+    <bpmn:userTask id="manager" name="客户经理初审"/>
     <bpmn:sequenceFlow id="f2" sourceRef="manager" targetRef="gw_amount"/>
 
     <bpmn:exclusiveGateway id="gw_amount" name="金额判断" default="f_small"/>
@@ -31,10 +31,10 @@
     </bpmn:sequenceFlow>
     <bpmn:sequenceFlow id="f_small" sourceRef="gw_amount" targetRef="done"/>
 
-    <bpmn:userTask id="risk" name="风控审批" flowable:assignee="风控专员"/>
+    <bpmn:userTask id="risk" name="风控审批"/>
     <bpmn:sequenceFlow id="f3" sourceRef="risk" targetRef="director"/>
 
-    <bpmn:userTask id="director" name="分行行长审批" flowable:assignee="行长"/>
+    <bpmn:userTask id="director" name="分行行长审批"/>
     <bpmn:sequenceFlow id="f4" sourceRef="director" targetRef="done"/>
 
     <bpmn:endEvent id="done" name="审批完成"/>

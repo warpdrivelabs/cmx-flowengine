@@ -259,8 +259,8 @@ pub fn insert_task(task: &Task) -> (String, SqlParams) {
 pub fn insert_mi_scope(scope: &MiScope) -> (String, SqlParams) {
     let sql = "INSERT INTO cmx_flow_mi_scope \
         (id, instance_id, node_bpmn_id, sequential, total, completed, next_index, \
-         collection, element_var, completion_condition, finished) \
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)"
+         collection, element_var, completion_condition, finished, approval) \
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)"
         .to_string();
     let collection_json = JsonValue::Array(scope.collection.clone()).to_string();
     let params = vec![
@@ -275,6 +275,10 @@ pub fn insert_mi_scope(scope: &MiScope) -> (String, SqlParams) {
         opt_text(&scope.element_var),
         opt_text(&scope.completion_condition),
         DataValue::Bool(scope.finished),
+        match &scope.approval {
+            Some(v) => DataValue::Json(v.to_string()),
+            None => DataValue::NullTyped(SqlTypeMarker::Json),
+        },
     ];
     (sql, SqlParams::DataValues(params))
 }
@@ -433,12 +437,15 @@ pub fn upsert_hi_task(task: &Task, archived_at: DateTime<Utc>) -> (String, SqlPa
         Some(done) => DataValue::Int((done - task.created_at).num_milliseconds()),
         None => DataValue::NullTyped(SqlTypeMarker::Int),
     };
+    // P0/D8：归档时机扩为「每次保存归档已完成行」（幂等键 = 任务 id）。DO UPDATE SET
+    // 须纳入 delegation_state（否则重复归档不刷新作废标记）；archived_at 保留首写时刻。
     let sql = "INSERT INTO cmx_flow_hi_task \
-        (id, instance_id, node_bpmn_id, name, assignee, created_at, completed_at, duration_ms, archived_at) \
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) \
+        (id, instance_id, node_bpmn_id, name, assignee, created_at, completed_at, duration_ms, \
+         delegation_state, archived_at) \
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) \
         ON CONFLICT (id) DO UPDATE SET \
           completed_at = EXCLUDED.completed_at, duration_ms = EXCLUDED.duration_ms, \
-          archived_at = EXCLUDED.archived_at"
+          delegation_state = EXCLUDED.delegation_state"
         .to_string();
     let params = vec![
         DataValue::String(task.id.clone()),
@@ -449,6 +456,7 @@ pub fn upsert_hi_task(task: &Task, archived_at: DateTime<Utc>) -> (String, SqlPa
         DataValue::DateTime(task.created_at),
         opt_ts(&task.completed_at),
         duration_ms,
+        opt_text(&task.delegation_state),
         DataValue::DateTime(archived_at),
     ];
     (sql, SqlParams::DataValues(params))
@@ -583,6 +591,7 @@ pub fn rows_to_mi_scopes(ds: &DataSet) -> StoreResult<Vec<MiScope>> {
             element_var: get_opt_string(row, schema, "element_var"),
             completion_condition: get_opt_string(row, schema, "completion_condition"),
             finished: get_bool(row, schema, "finished"),
+            approval: get_opt_json(row, schema, "approval").map(|v| v.to_string()).and_then(|s| serde_json::from_str(&s).ok()),
         });
     }
     Ok(out)

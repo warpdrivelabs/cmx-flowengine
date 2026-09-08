@@ -20,7 +20,7 @@ fn v1_def() -> ProcessDefinition {
   <process id="pin_proj" name="投影v1" isExecutable="true">
     <startEvent id="start"/>
     <sequenceFlow id="s0" sourceRef="start" targetRef="t1"/>
-    <userTask id="t1" name="一审" flowable:formKey="F1"/>
+    <userTask id="t1" name="一审"/>
     <sequenceFlow id="s1" sourceRef="t1" targetRef="done"/>
     <endEvent id="done"/>
   </process>
@@ -39,7 +39,7 @@ fn v2_def() -> ProcessDefinition {
   <process id="pin_proj" name="投影v2" isExecutable="true">
     <startEvent id="start"/>
     <sequenceFlow id="s0" sourceRef="start" targetRef="t1"/>
-    <userTask id="t1" name="一审" flowable:formKey="F2"/>
+    <userTask id="t1" name="一审"/>
     <sequenceFlow id="s1" sourceRef="t1" targetRef="done"/>
     <endEvent id="done"/>
   </process>
@@ -59,7 +59,7 @@ fn bare_def() -> ProcessDefinition {
   <process id="pin_proj" name="投影裸" isExecutable="true">
     <startEvent id="start"/>
     <sequenceFlow id="s0" sourceRef="start" targetRef="t1"/>
-    <userTask id="t1" name="一审" flowable:formKey="FB"/>
+    <userTask id="t1" name="一审"/>
     <sequenceFlow id="s1" sourceRef="t1" targetRef="done"/>
     <endEvent id="done"/>
   </process>
@@ -87,14 +87,26 @@ async fn todo_form_uses_pin_version() {
         claimable: false,
         current_node: Some("t1".into()),
         element_value: None,
+        org_id: Some("o1".to_string()),
+        delegation_state: None,
     };
-    let v = cmx_flow_app::handlers::raw_todo_json(&row, &defs);
-    assert_eq!(v["formKey"], "F1", "pin v1 的待办应取 v1 formKey");
+    // P0：表单投影迁「审批定义」（live），不再按定义 pin 版本取节点属性——FormMap 是唯一来源。
+    let mut forms = std::collections::HashMap::new();
+    forms.insert(
+        ("pin_proj".to_string(), "t1".to_string(), "o1".to_string()),
+        (Some("F1".to_string()), Some("approve".to_string()), vec!["amount".to_string()]),
+    );
+    let v = cmx_flow_app::handlers::raw_todo_json(&row, &defs, &forms);
+    assert_eq!(v["formKey"], "F1", "FormMap 命中应取审批定义表单");
 
-    // pin v2 的实例 → F2（同图两版本各自正确）。
+    // pin v2 的实例 → 同一审批定义 live 表单（版本差异只在定义名投影）。
     let row2 = cmx_flow_app::biz_link::RawTodo { definition_version: Some(2), ..row };
-    let v2 = cmx_flow_app::handlers::raw_todo_json(&row2, &defs);
-    assert_eq!(v2["formKey"], "F2");
+    // P0：表单 live 语义——同 (def,node,org) 的 FormMap 命中对两版本一致（F1）；FormMap
+    // 缺失则 formKey 为 null（不再退定义节点属性）。
+    let v2 = cmx_flow_app::handlers::raw_todo_json(&row2, &defs, &forms);
+    assert_eq!(v2["formKey"], "F1", "live 表单按 (def,node,org) 命中，与 pin 版本无关");
+    let v3 = cmx_flow_app::handlers::raw_todo_json(&row2, &defs, &Default::default());
+    assert!(v3["formKey"].is_null(), "FormMap 缺失 → formKey null（无节点属性可退）");
 }
 
 /// fallback 三段：pin miss 退裸装载条目；pin None 退首个（active）。

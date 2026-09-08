@@ -49,7 +49,7 @@ const SVC_FLOW: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
     <sequenceFlow id="s0" sourceRef="start" targetRef="svc"/>
     <serviceTask id="svc" name="调外部" flowable:delegateExpression="flaky"/>
     <sequenceFlow id="s1" sourceRef="svc" targetRef="review"/>
-    <userTask id="review" name="人工复核" flowable:assignee="mgr"/>
+    <userTask id="review" name="人工复核"/>
     <sequenceFlow id="s2" sourceRef="review" targetRef="done"/>
     <endEvent id="done"/>
   </process>
@@ -58,6 +58,7 @@ const SVC_FLOW: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 fn build(calls: Arc<AtomicUsize>) -> (Engine<InMemoryStore>, InMemoryStore) {
     let store = InMemoryStore::new();
     let mut engine = Engine::new(store.clone());
+    cmx_flow_tests::install_approval(&mut engine, &[("svc_flow", &[cmx_flow_tests::spec("review", "user(mgr)").mi("single", "", "", "")])]);
     engine.deploy(compile(SVC_FLOW).expect("编译")).expect("部署");
     engine.register_delegate("flaky", FlakyDelegate { calls });
     (engine, store)

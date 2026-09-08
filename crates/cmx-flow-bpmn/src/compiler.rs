@@ -16,10 +16,9 @@
 use std::collections::HashMap;
 
 use cmx_flow_model::{
-    BoundaryError, BoundaryTimer, BusinessRule, CallActivity, CandidateKind, CandidateRef,
-    ErrorStart, FlowNode, MessageCatch, MessageStart, MultiInstance, NodeId, NodeKind,
-    ProcessDefinition, SequenceFlow, ServiceTask, TimerSpec, UserTask, VarMapping,
-    candidate::parse_candidate_expr,
+    BoundaryError, BoundaryTimer, BusinessRule, CallActivity, ErrorStart, FlowNode, MessageCatch,
+    MessageStart, NodeId, NodeKind, ProcessDefinition, SequenceFlow, ServiceTask, TimerSpec,
+    UserTask, VarMapping,
     duration::{parse_iso8601_cycle, parse_iso8601_datetime, parse_iso8601_duration},
 };
 use roxmltree::{Document, Node};
@@ -99,7 +98,7 @@ fn collect_nodes(
             } else {
                 NodeKind::EndEvent
             }),
-            "userTask" => Some(NodeKind::UserTask(parse_user_task(&child))),
+            "userTask" => Some(parse_user_task(&child)?),
             "serviceTask" => Some(parse_service_task(&child)?),
             "businessRuleTask" => Some(parse_business_rule_task(&child)?),
             "exclusiveGateway" => Some(NodeKind::ExclusiveGateway),
@@ -315,95 +314,46 @@ fn find_process<'a>(doc: &'a Document<'_>) -> Result<Node<'a, 'a>> {
     first.ok_or_else(|| Error::MissingElement("definitions 下没有 process".into()))
 }
 
-/// 解析 userTask 的 assignee / candidateGroups（跨 flowable/camunda 方言，按本地属性名匹配），
-/// 以及可选的 multiInstanceLoopCharacteristics（会签 / 或签）、候选人 / 抄送表达式（M4）。
-fn parse_user_task(node: &Node) -> UserTask {
-    UserTask {
-        assignee: local_attr(node, "assignee"),
-        candidate_groups: local_attr(node, "candidateGroups"),
-        multi_instance: parse_multi_instance(node),
-        candidates: parse_candidates(node),
-        cc: parse_cc(node),
-        // F2：表单绑定（cmx:formKey / formMode / formFields，前缀无关，同 assignee）。
-        form_key: local_attr(node, "formKey"),
-        form_mode: local_attr(node, "formMode"),
-        form_fields: local_attr(node, "formFields")
-            .map(|s| {
-                s.split(',')
-                    .map(|x| x.trim().to_string())
-                    .filter(|x| !x.is_empty())
-                    .collect()
-            })
-            .unwrap_or_default(),
-    }
-}
-
-/// 汇总 userTask 上的候选人来源为结构化引用（M4.1）。
+/// P0 审批定义抽离后的 userTask 解析：**零审批属性**（§2.4 BPMN 新契约）。
 ///
-/// 合并三个来源（按此优先序拼接，去重交给运行期 resolve_all）：
-/// - `flowable:candidateUsers`（逗号 id 列表）→ 一串 User 引用
-/// - `flowable:candidateGroups`（逗号 code 列表）→ 一串 Role 引用（Flowable 里 group 即角色）
-/// - 自定义 `cmx:candidates` / `candidates` 表达式（`role(x),position(y),org(z),user(w)` 混合）
-///
-/// 单纯的静态 `assignee`（无上述任何一项）不产生候选引用——走 M1 直派老路，零改动。
-fn parse_candidates(node: &Node) -> Vec<CandidateRef> {
-    let mut out = Vec::new();
-    if let Some(users) = local_attr(node, "candidateUsers") {
-        out.extend(parse_candidate_expr(&users, CandidateKind::User));
+/// 构造空 `UserTask`。检测到遗留审批属性（assignee / candidateUsers / candidateGroups /
+/// candidates / cc / formKey / formMode / formFields，方言前缀无关）或
+/// `multiInstanceLoopCharacteristics` 子元素 → **显式编译错误**（防静默丢配置），文案指引
+/// 改用「审批定义」工作台（组织 × 流程维度配置）。绑定 = def_key + 节点 bpmn_id + 组织，
+/// 不新增任何引用属性。流程级 cmx:startFormKey / withdrawPolicy / varSchema 不受影响。
+fn parse_user_task(node: &Node) -> Result<NodeKind> {
+    const LEGACY_ATTRS: &[&str] = &[
+        "assignee",
+        "candidateUsers",
+        "candidateGroups",
+        "candidates",
+        "cc",
+        "formKey",
+        "formMode",
+        "formFields",
+    ];
+    for attr in LEGACY_ATTRS {
+        if let Some(v) = local_attr(node, attr) {
+            return Err(Error::Unsupported(format!(
+                "userTask (id={:?}) 携带遗留审批属性 {attr}=\"{v}\"：审批配置已抽离到「审批定义」\
+                 （按组织 × 流程在工作台配置，子组织默认继承上级），BPMN 节点不再接受任何审批属性——\
+                 请删除该属性，改在审批定义工作台为节点配置审批对象",
+                node.attribute("id")
+            )));
+        }
     }
-    if let Some(groups) = local_attr(node, "candidateGroups") {
-        out.extend(parse_candidate_expr(&groups, CandidateKind::Role));
-    }
-    // 自定义混合表达式：属性名 candidates（含命名空间前缀如 cmx:candidates 也按本地名匹配）。
-    if let Some(expr) = local_attr(node, "candidates") {
-        out.extend(parse_candidate_expr(&expr, CandidateKind::User));
-    }
-    out
-}
-
-/// 解析 userTask 的抄送表达式（M4.2 预留；M4.1 已能编译落库，引擎消费在 M4.2 接）。
-///
-/// 属性名 `cc`（本地名匹配，兼容 `cmx:cc`）。语法同候选人表达式，裸值按 User。
-fn parse_cc(node: &Node) -> Vec<CandidateRef> {
-    match local_attr(node, "cc") {
-        Some(expr) => parse_candidate_expr(&expr, CandidateKind::User),
-        None => Vec::new(),
-    }
-}
-
-/// 解析 `<multiInstanceLoopCharacteristics>` 子元素 → MultiInstance（无则 None）。
-///
-/// 支持形态（前缀/方言无关）：
-/// - `isSequential="true"` → 顺序（或签）；缺省 / false → 并行（会签）。
-/// - 集合来源：flowable `flowable:collection` 属性，或 `<loopDataInputRef>` 子元素文本。
-/// - `elementVariable` 属性 → element_var。
-/// - `<completionCondition>` 子元素文本 → completion_condition。
-fn parse_multi_instance(task: &Node) -> Option<MultiInstance> {
-    let mi = task
+    let has_mi = node
         .children()
         .filter(Node::is_element)
-        .find(|n| n.tag_name().name() == "multiInstanceLoopCharacteristics")?;
-
-    let sequential = mi
-        .attributes()
-        .find(|a| a.name() == "isSequential")
-        .map(|a| a.value() == "true")
-        .unwrap_or(false);
-
-    // 集合：优先 flowable/camunda 的 collection 属性，退回 <loopDataInputRef> 子元素文本。
-    let collection_var = local_attr(&mi, "collection")
-        .or_else(|| child_text(&mi, "loopDataInputRef"))
-        .unwrap_or_default();
-
-    let element_var = local_attr(&mi, "elementVariable");
-    let completion_condition = child_text(&mi, "completionCondition");
-
-    Some(MultiInstance {
-        sequential,
-        collection_var,
-        element_var,
-        completion_condition,
-    })
+        .any(|n| n.tag_name().name() == "multiInstanceLoopCharacteristics");
+    if has_mi {
+        return Err(Error::Unsupported(format!(
+            "userTask (id={:?}) 携带遗留 multiInstanceLoopCharacteristics：会签/或签改在\
+             「审批定义」的处理方式（单签/或签/并行会签/串行会签）中配置，BPMN 不再携带",
+            node.attribute("id")
+        )));
+    }
+    Ok(NodeKind::UserTask(UserTask {}))
 }
 
 /// 判断 endEvent 是否为终止事件（含 `<terminateEventDefinition>` 子元素，前缀/方言无关）。
@@ -1006,7 +956,7 @@ mod tests {
     <extensionElements><cmx:varSchema>{schema_json}</cmx:varSchema></extensionElements>
     <startEvent id="start"/>
     <sequenceFlow id="s0" sourceRef="start" targetRef="t"/>
-    <userTask id="t" name="办理" flowable:assignee="u"/>
+    <userTask id="t" name="办理"/>
     <sequenceFlow id="s1" sourceRef="t" targetRef="done"/>
     <endEvent id="done"/>
   </process>
@@ -1076,7 +1026,7 @@ mod required_contract_tests {
     <extensionElements><cmx:varSchema>{json}</cmx:varSchema></extensionElements>
     <startEvent id="start"/>
     <sequenceFlow id="s0" sourceRef="start" targetRef="t"/>
-    <userTask id="t" name="办理" flowable:assignee="u"/>
+    <userTask id="t" name="办理"/>
     <sequenceFlow id="s1" sourceRef="t" targetRef="done"/>
     <endEvent id="done"/>
   </process>
@@ -1092,5 +1042,86 @@ mod required_contract_tests {
             cmx_flow_model::VarSource::StartParam
         );
         assert_eq!(schema.decls[0].description.as_deref(), Some("发起人 id"));
+    }
+
+    /// P0 新契约：userTask 携带任何遗留审批属性 → 编译显式报错（防静默丢配置）。
+    #[test]
+    fn legacy_approval_attributes_rejected() {
+        for attr in [
+            r#"flowable:assignee="u1""#,
+            r#"flowable:candidateUsers="u1,u2""#,
+            r#"flowable:candidateGroups="finance""#,
+            r#"cmx:candidates="role(finance)""#,
+            r#"cmx:cc="user(u_boss)""#,
+            r#"cmx:formKey="expense_main""#,
+            r#"cmx:formMode="edit""#,
+            r#"cmx:formFields="amount,reason""#,
+        ] {
+            let xml = format!(
+                r#"<?xml version="1.0" encoding="UTF-8"?>
+<definitions xmlns="http://www.omg.org/spec/BPMN/20100524/MODEL"
+             xmlns:flowable="http://flowable.org/bpmn"
+             xmlns:cmx="http://cmx/flow">
+  <process id="p" isExecutable="true">
+    <startEvent id="s"/>
+    <sequenceFlow id="f0" sourceRef="s" targetRef="t"/>
+    <userTask id="t" {attr}/>
+    <sequenceFlow id="f1" sourceRef="t" targetRef="e"/>
+    <endEvent id="e"/>
+  </process>
+</definitions>"#
+            );
+            let err = compile(&xml).unwrap_err();
+            let msg = err.to_string();
+            assert!(
+                matches!(err, Error::Unsupported(_)) && msg.contains("审批定义"),
+                "遗留属性 {attr} 应显式报错并指引审批定义，实际: {msg}"
+            );
+        }
+    }
+
+    /// P0 新契约：multiInstanceLoopCharacteristics 子元素 → 编译显式报错。
+    #[test]
+    fn legacy_multi_instance_rejected() {
+        let xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+<definitions xmlns="http://www.omg.org/spec/BPMN/20100524/MODEL"
+             xmlns:flowable="http://flowable.org/bpmn">
+  <process id="p" isExecutable="true">
+    <startEvent id="s"/>
+    <sequenceFlow id="f0" sourceRef="s" targetRef="t"/>
+    <userTask id="t" name="会签">
+      <multiInstanceLoopCharacteristics isSequential="false" flowable:collection="approvers">
+        <completionCondition>${nrOfCompletedInstances &gt;= 1}</completionCondition>
+      </multiInstanceLoopCharacteristics>
+    </userTask>
+    <sequenceFlow id="f1" sourceRef="t" targetRef="e"/>
+    <endEvent id="e"/>
+  </process>
+</definitions>"#;
+        let err = compile(xml).unwrap_err();
+        assert!(
+            matches!(err, Error::Unsupported(_)) && err.to_string().contains("处理方式"),
+            "MI 子元素应显式报错并指引四态处理方式，实际: {err}"
+        );
+    }
+
+    /// P0 新契约：零审批属性的 userTask 正常编译为空结构。
+    #[test]
+    fn clean_user_task_compiles_to_empty_struct() {
+        let xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+<definitions xmlns="http://www.omg.org/spec/BPMN/20100524/MODEL">
+  <process id="p" isExecutable="true">
+    <startEvent id="s"/>
+    <sequenceFlow id="f0" sourceRef="s" targetRef="t"/>
+    <userTask id="t" name="审批"/>
+    <sequenceFlow id="f1" sourceRef="t" targetRef="e"/>
+    <endEvent id="e"/>
+  </process>
+</definitions>"#;
+        let def = compile(xml).expect("干净 userTask 应编译");
+        match &def.node_by_bpmn("t").unwrap().kind {
+            NodeKind::UserTask(ut) => assert_eq!(*ut, UserTask {}),
+            other => panic!("t 应为 userTask，实际 {other:?}"),
+        }
     }
 }

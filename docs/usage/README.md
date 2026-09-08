@@ -57,6 +57,17 @@ curl -X POST http://127.0.0.1:8091/api/flow/v1/tasks/<taskId>/complete \
 - **引擎不硬编码主数据**：身份/组织是可注入扩展点（内置 `fid_*` 默认 + 可选外部 HTTP/PG IAM）。
 - **引擎无后台线程**：定时器由宿主显式推进（`trigger_due_timers` / 内建 5 秒 poller）。
 
+## 能力边界（P0 审批定义抽离 · 2026-09-07）
+
+审批配置已从 BPMN 节点抽离为「审批定义」（流程 def_key × 组织 org_id 维度的版本化配置文档，BPMN 节点零审批属性），相关边界：
+
+1. **审批配置按组织维度**：流程定义跨组织共享，审批配置按（流程 × 组织）各自独立；子组织缺省继承上级组织配置（见 [04 §4.10](04-organization-and-identity.md)）。
+2. **继承传播延迟 ≤60s**：组织祖先链走进程内 TTL 缓存——组织树变更后，继承关系最长 60 秒生效。
+3. **「由制单/上级节点指定」人员为 P1 未实现**：`assignWay` 目前仅 `NONE`，其余值保存校验拒绝。
+4. **M2M 系统发起必须显式 `orgId`**：生效组织按「发起参数 orgId → 发起人主属组织」回退；无用户身份的系统键发起不带 `orgId` 时提交闸 400（见 [06 §6.8](06-rest-api-reference.md)）。
+5. **组织删除会产生悬空配置**：审批定义与组织树跨库无外键，悬空是合法状态，用 `POST /approval-defs/dangling` 对账处置。
+6. **BPMN 设计工作台去审批化**：前端 BPMN 设计工作台不再配置审批对象，审批统一在「流程管理 → 审批定义」工作台配置。
+
 ## 三大能力面速查
 
 | 你想做… | 看这篇 | 核心端点 / 语法 |
@@ -65,7 +76,8 @@ curl -X POST http://127.0.0.1:8091/api/flow/v1/tasks/<taskId>/complete \
 | 让某节点按金额分两条路 | 05 | `exclusiveGateway` + `${amount > 50000}` 条件边 |
 | 会签（多人并行审）/ 或签（逐个审） | 02 | `multiInstanceLoopCharacteristics` + `completionCondition` |
 | 财务复核抽成子流程、总部/分公司走不同版本 | 03 | `callActivity cmx:calledKey` + 子流程组织绑定 |
-| 审批人写成「财务组」「部门经理岗」「发起人上级」 | 04 | `candidateGroups` / `cmx:candidates="position(...), orgLeader"` |
+| 审批人写成「财务组」「部门经理岗」「发起人上级」 | 04 | 审批定义 `objects`（kind=ROLE/POSITION/ORG_LEADER…，BPMN 节点零审批属性）+ `POST /approval-defs/save` |
+| 按组织配置审批（单签/或签/会签/继承/空策略） | 04 | 「流程管理 → 审批定义」工作台 / `/approval-defs/*` 十端点（见 06） |
 | 提交 / 退回 / 转办 / 加签 | 07 | `POST /tasks/complete|reject|transfer|addsign`（taskId 进 body） |
 | serviceTask 调用外部系统算风险 | 08 | `serviceTask delegateExpression` + HttpDelegate |
 | 外部系统回调唤醒等待中的流程 | 08 | `intermediateCatchEvent` + `POST /messages/correlate` |
@@ -81,6 +93,7 @@ curl -X POST http://127.0.0.1:8091/api/flow/v1/tasks/<taskId>/complete \
 | 令牌（Token） | 流经流程图的执行指针，锚在某节点 `node_bpmn_id` |
 | 任务（Task） | 令牌停在 userTask 时产生的待办 |
 | 候选人（Candidate） | 「谁能办这个任务」的引用（用户/角色/岗位/组织/关系型） |
+| 审批定义（Approval Def） | （流程 def_key × 组织 org_id）维度的审批配置文档（节点 → 办理人/模式/空策略/表单/抄送），双表版本化；P0 起取代 BPMN 节点审批属性 |
 | Delegate | serviceTask 的外呼实现（Rust trait `JavaDelegate` 或 HTTP） |
 | Incident | serviceTask 失败时令牌挂起的异常态，可人工重试恢复 |
 | RU / HI | 运行态表 / 历史归档表（对齐 Flowable） |

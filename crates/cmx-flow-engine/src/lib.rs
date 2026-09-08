@@ -16,6 +16,10 @@ pub mod delegate;
 pub mod engine;
 pub mod error;
 pub mod memory_store;
+/// 审批定义内存测试装配（单测 / cmx-flow-tests 集成测试注入用；小体积，无条件编译）。
+pub mod testing;
+
+pub use testing::{MemApprovalResolver, MemOrgGraph};
 
 pub use clock::{Clock, SystemClock, TestClock};
 pub use delegate::{DelegateContext, DelegateError, DelegateRegistry, JavaDelegate};

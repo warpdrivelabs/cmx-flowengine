@@ -90,12 +90,9 @@ const state = {
   condAdvanced: false,   // true=直接编辑原始表达式（escape hatch），false=行式构造器
   condTest: null,        // 试算结果 { ok, result, error }（打 /conditions/eval）
   condTestVars: '',      // 试算变量 JSON 文本（用户填样例变量）
-  // UserTask 属性面板分页签（P3：把 6 个裸文本框重构成专业分页签）。
-  utTab: 'assignee',     // 当前激活页签：basic|assignee|approval|form|cc
-  idnCache: {},          // 身份选择器缓存 { orgs:[], roles:[], positions:[], users:[] }（懒加载）
-  idnMode: null,         // 身份模式探测结果（'local'|'external'|null=未探）
+  // UserTask 属性面板（批4 §5.2 去审批化：仅剩「基本」页签；审批对象改在【审批定义】工作台按组织配置）。
+  utTab: 'basic',        // 当前激活页签：basic（唯一）
   subMode: {},           // callActivity 子流程模式显式记忆 { [elId]: 'org'|'fixed' }（修 F5 新建死循环）
-  assigneeKind: {},      // userTask 办理人类型显式记忆 { [elId]: 'user'|'role'|'position'|... }（修「切类型值暂空→反推回落 user」死循环，同 F5）
   dirty: false,          // U1：画布有未保存编辑（commandStack 变化置真，保存/载入清零
   // 流程分组（20260902 重构）：新建定义首存时随草稿落库（仅 INSERT 生效；改挂走定义管理页）。
   groupId: null,         // 当前编辑定义的目标分组 id（null = 未分组）
@@ -948,7 +945,7 @@ function dataModelPanelHtml () {
     <div class="flow-prop-head"><b>数据模型 · 流程变量</b><small>${esc(ctxName)}${state.subNav ? ' · 子流程' : ''}</small></div>
     <div class="flow-prop-body">
       ${state.varError ? `<div class="flow-dialog-err">${esc(state.varError)}</div>` : ''}
-      <div class="flow-hint">声明本流程用到的变量（名称/类型/结构/说明），值在发起时传；声明后可在条件、办理人、会签、表单里直接下拉引用。${state.subNav ? '当前编辑的是<b>子流程</b>的变量。' : ''}</div>
+      <div class="flow-hint">声明本流程用到的变量（名称/类型/结构/说明），值在发起时传；声明后可在条件里直接下拉引用（审批对象引用见「审批定义」工作台）。${state.subNav ? '当前编辑的是<b>子流程</b>的变量。' : ''}</div>
       <div class="flow-var-list">${rows}</div>
       <button class="flow-btn primary block" data-var-add><ui5-icon name="add"></ui5-icon> 新增变量</button>
       <div class="flow-var-foot">
@@ -1117,10 +1114,10 @@ function diffFlow (a, b) {
   for (const id of Object.keys(a)) if (b[id] && a[id].sig !== b[id].sig) modified.push({ ...b[id], from: a[id], changes: changedFields(a[id], b[id]) })
   return { added, removed, modified }
 }
-// 人读的变化字段（名称/条件/办理人/子流程 key/决策… + 其余增删属性键）。
+// 人读的变化字段（名称/条件/子流程 key/决策… + 其余增删属性键；审批属性已随去审批化移出）。
 function changedFields (fa, fb) {
   const out = []
-  const LABEL = { name: '名称', assignee: '办理人', candidateUsers: '候选人', candidateGroups: '候选组', sourceRef: '起点', targetRef: '终点', default: '默认流', calledElement: '子流程', decisionRef: '决策表' }
+  const LABEL = { name: '名称', sourceRef: '起点', targetRef: '终点', default: '默认流', calledElement: '子流程', decisionRef: '决策表' }
   for (const k of new Set([...Object.keys(fa.attrs), ...Object.keys(fb.attrs)])) {
     if ((fa.attrs[k] || '') !== (fb.attrs[k] || '')) out.push(LABEL[k] || k)
   }
@@ -1138,7 +1135,7 @@ function diffVersionOptions () {
 // 取某侧 XML：'' = 当前画布（getXml，含未存改动）；否则按版本号取已存 XML。
 async function diffVersionXml (sel) {
   if (sel === '' || sel == null) return await getXml()
-  const detail = await apiJson('/api/flow/definitions/detail', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ key: state.selectedKey, version: sel || undefined }) })
+  const detail = await apiJson('/api/flow/definitions/detail', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ key: state.selectedKey, version: Number(sel) }) })
   if (!detail || !detail.bpmnXml) throw new Error('v' + sel + ' 无 XML')
   return detail.bpmnXml
 }
@@ -1229,7 +1226,7 @@ function diffPanelHtml () {
   return `<section class="flow flow-prop">
     <div class="flow-prop-head"><b>版本对比 · 结构 diff</b><small>${esc(state.name || state.selectedKey || '')} · ${esc(label(dd.va))} → ${esc(label(dd.vb))}</small></div>
     <div class="flow-prop-body">
-      <div class="flow-hint">对比同一定义两个版本的节点与连线：新增 / 删除 / 修改（名称·条件·办理人·子流程 key 等）。基于当前画布高亮，删除项仅列于下方。</div>
+      <div class="flow-hint">对比同一定义两个版本的节点与连线：新增 / 删除 / 修改（名称·条件·子流程 key 等）。基于当前画布高亮，删除项仅列于下方。</div>
       <div class="flow-diff-pick">
         <label class="flow-sim-f"><span>从（旧）</span>${sel('va', dd.va)}</label>
         <ui5-icon name="arrow-right" class="flow-diff-arrow"></ui5-icon>
@@ -1265,7 +1262,7 @@ function nodePropBodyHtml () {
         <div class="flow-var-summary">
           ${state.varSchema.length
             ? state.varSchema.map((d) => `<span class="flow-var-chip" title="${esc(d.description || d.label || d.name)}"><b>${esc(d.label || d.name)}</b><em>${esc(VAR_TYPE_LABEL[d.type] || d.type || '')}</em></span>`).join('')
-            : '<div class="flow-hint">未声明变量。声明后可在条件、办理人、会签、表单里直接下拉引用。</div>'}
+            : '<div class="flow-hint">未声明变量。声明后可在条件里直接下拉引用（审批对象引用见「审批定义」工作台）。</div>'}
         </div>
         <button class="flow-btn primary block" data-open-vars><ui5-icon name="course-book"></ui5-icon> 编辑变量声明${state.varSchema.length ? `（${state.varSchema.length}）` : ''}</button>
         <div class="flow-sec">元素属性</div>
@@ -1382,75 +1379,24 @@ function nodePropBodyHtml () {
   </section>`
 }
 
-// ————————————————————— UserTask 属性面板分页签（P3） —————————————————————
+// ————————————————————— UserTask 属性面板（批4 §5.2 去审批化） —————————————————————
 //
-// 设计：把原来平铺的 6 个裸文本框重构成分页签（基本/办理人/审批方式/表单/抄送）。办理人页签
-// 用「类型单选 + IAM 联动选择器」替代手打 role(FIN)——选择器读 /identity/{entity}（内建身份）
-// 或退化为文本框（外接身份无列表时）。所有写回仍走既有 $attrs / flowable:* 契约，编译器不变。
+// 节点零审批属性是新契约：办理人/会签/表单/抄送等审批对象改由「审批定义」工作台
+// （portal.flow.approval-def-workbench）按 (流程 × 组织) 维度配置；本工作台只保留「基本」页签，
+// 不再读写任何节点审批属性（flowable:assignee / candidateGroups / cmx:approval / 会签 / formKey 等）。
 
 const UT_TABS = [
   { key: 'basic', label: '基本' },
-  { key: 'assignee', label: '办理人' },
-  { key: 'approval', label: '审批方式' },
-  { key: 'form', label: '表单' },
-  { key: 'cc', label: '抄送' },
 ]
 
-// 办理人类型：值写回哪个属性 + 用什么表达式前缀。
-const ASSIGNEE_KINDS = [
-  { key: 'user', label: '指定人员', ent: 'users', expr: (v) => v, attr: 'assignee', hint: '直派给某个用户' },
-  { key: 'role', label: '角色', ent: 'roles', expr: (v) => `role(${v})`, attr: 'candidates', hint: '该角色下的用户进候选池' },
-  { key: 'position', label: '岗位', ent: 'positions', expr: (v) => `position(${v})`, attr: 'candidates', hint: '该岗位下的用户进候选池' },
-  { key: 'org', label: '部门', ent: 'orgs', expr: (v) => `org(${v})`, attr: 'candidates', hint: '该部门（含子树）下的用户' },
-  { key: 'orgLeader', label: '部门领导', ent: 'orgs', expr: (v) => (v ? `orgLeader(${v})` : 'orgLeader'), attr: 'candidates', hint: '指定部门或实例组织的领导' },
-  { key: 'initiator', label: '发起人本人', ent: null, expr: () => 'initiator', attr: 'candidates', hint: '流程发起人自己办理' },
-  { key: 'initiatorLeader', label: '发起人上级', ent: null, expr: () => 'initiatorLeader', attr: 'candidates', hint: '发起人所属部门的领导' },
-  { key: 'expr', label: '表达式', ent: null, expr: (v) => v, attr: 'candidates', hint: '手写候选表达式（逃生舱）' },
-]
-
-// 读当前 userTask 的办理人现状 → 推断类型 + 值（用于回填单选与选择器）。
-function readAssignee (b) {
-  const assignee = (b.get?.('flowable:assignee')) || (b.$attrs && (b.$attrs['flowable:assignee'] || b.$attrs.assignee)) || ''
-  const groups = (b.get?.('flowable:candidateGroups')) || (b.$attrs && (b.$attrs['flowable:candidateGroups'] || b.$attrs.candidateGroups)) || ''
-  const cands = (b.$attrs && (b.$attrs['cmx:candidates'] || b.$attrs.candidates)) || ''
-  if (assignee) return { kind: 'user', value: assignee }
-  if (groups) return { kind: 'role', value: groups } // candidateGroups 历史 = 角色
-  const expr = cands.trim()
-  if (!expr) return { kind: 'user', value: '' }
-  // 多项（逗号分隔混合）→ 表达式类型（逃生舱），不误判成单一 role()。
-  if (expr.includes(',')) return { kind: 'expr', value: expr }
-  // 单条表达式尽力反解类型。
-  const m = expr.match(/^(\w+)\((.*)\)$/)
-  if (m) {
-    const k = m[1].toLowerCase()
-    if (k === 'role') return { kind: 'role', value: m[2] }
-    if (k === 'position' || k === 'pos') return { kind: 'position', value: m[2] }
-    if (k === 'org' || k === 'dept') return { kind: 'org', value: m[2] }
-    if (k === 'orgleader') return { kind: 'orgLeader', value: m[2] }
-  }
-  if (expr === 'initiator') return { kind: 'initiator', value: '' }
-  if (expr === 'orgLeader') return { kind: 'orgLeader', value: '' }
-  if (expr === 'initiatorLeader') return { kind: 'initiatorLeader', value: '' }
-  return { kind: 'expr', value: expr }
-}
-
-// 身份选择器：有缓存列表 → 下拉；否则文本框（外接身份或未加载）。data-idn-pick 触发写回。
-function idnSelectHtml (ent, curValue) {
-  if (!ent) return ''
-  const list = state.idnCache[ent]
-  if (!Array.isArray(list)) {
-    // 未加载 → 文本框 + 懒加载（bind 时触发 ensureIdn）。
-    return `<input data-idn-text value="${esc(curValue)}" placeholder="输入 code/id（选择器加载中…）">`
-  }
-  if (!list.length) {
-    return `<input data-idn-text value="${esc(curValue)}" placeholder="无内建数据，手填 code/id">`
-  }
-  const opts = list.map((it) => {
-    const val = ent === 'users' ? it.id : it.code
-    const label = ent === 'users' ? (it.name || it.username || it.id) : `${it.name || it.code}（${it.code}）`
-    return `<option value="${esc(val)}" ${val === curValue ? 'selected' : ''}>${esc(label)}</option>`
-  }).join('')
-  return `<select data-idn-pick><option value="">— 选择 —</option>${opts}</select>`
+// 打开「审批定义」工作台单例 tab（携带当前定义 key 作为 initialContext）。
+function openApprovalDefWorkbench () {
+  const app = document.querySelector('cmx-portal-app')
+  if (!app || typeof app.openNode !== 'function') { toast('门户外壳不可用，无法打开审批定义工作台'); return }
+  app.openNode({
+    id: 'portal.flow.approval-def-workbench-single', name: 'portal.flow.approval-def-workbench', caption: '审批定义', type: 'workspace-node',
+    workspace: { content: { caption: '审批定义', views: [{ type: 'native_pages', native_page: 'portal.flow.approval-def-workbench', view: 'content' }] } },
+  }, { initialContext: { defKey: state.selectedKey || '' } })
 }
 
 function userTaskTabsHtml (el, b) {
@@ -1459,122 +1405,13 @@ function userTaskTabsHtml (el, b) {
   if (state.utTab === 'basic') {
     body = `<div class="flow-hint" style="margin-bottom:8px">节点 id：<code>${esc(el.id)}</code>。名称在上方「名称」栏改。</div>`
     body += field('文档/说明 (documentation)', 'documentation', (b.documentation && b.documentation[0] && b.documentation[0].text) || '', '本环节办理说明（可空）')
-  } else if (state.utTab === 'assignee') {
-    body = assigneeTabHtml(b)
-  } else if (state.utTab === 'approval') {
-    body = approvalTabHtml(b)
-  } else if (state.utTab === 'form') {
-    body = formTabHtml(el, b)
-  } else if (state.utTab === 'cc') {
-    body = ccTabHtml(b)
+    // 跳转提示条：审批对象改在【审批定义】工作台按 (流程 × 组织) 配置。
+    body += `<button class="flow-approval-jump" type="button" data-open-approval-def title="打开「审批定义」工作台，按流程 × 组织配置审批对象">
+      <ui5-icon name="arrow-right"></ui5-icon>
+      <span>审批对象（办理人/会签/表单/抄送）已改在【审批定义】工作台按组织配置 →</span>
+    </button>`
   }
   return `<div class="flow-uttabs">${tabs}</div><div class="flow-utbody">${body}</div>`
-}
-
-function assigneeTabHtml (b) {
-  const inferred = readAssignee(b)
-  // 修「办理人类型只能选指定人员」：切到需值类型（角色/岗位/部门…）时值暂空，纯靠 readAssignee
-  // 反推会回落 user（L536）→ 类型弹回。故属性全空时以 state 里记忆的显式选择为准（同 F5 subMode）。
-  const elId = state.selectedElement && state.selectedElement.id
-  const isEmpty = inferred.kind === 'user' && inferred.value === ''
-  const cur = (isEmpty && elId && state.assigneeKind[elId])
-    ? { kind: state.assigneeKind[elId], value: '' }
-    : inferred
-  // ②：多实例节点 → 引导逐元素派人写法（用「表达式」类型引用 elementVariable 字段）。
-  const mi = readMultiInstance(b)
-  let miHint = ''
-  if (mi) {
-    const ev = mi.elementVariable || 'item'
-    const col = mi.collection || '(集合变量)'
-    const q = (s) => '${' + ev + s + '}'
-    miHint = `<div style="border:1px solid var(--line-soft,#eaeef2);border-radius:8px;padding:8px 10px;margin-bottom:10px;background:#f6f8fa;font-size:12px;line-height:1.8">
-      <b><ui5-icon name="multiselect-all"></ui5-icon> 会签/或签逐元素派人（②）</b>
-      <div>本节点按「<code>${esc(col)}</code>」展开，每个元素派一人。选「表达式」类型，引用元素 <code>${esc(ev)}</code> 的字段：</div>
-      <div>· 直派该元素的负责人：<code>${esc(q('.ownerUser'))}</code></div>
-      <div>· 按该元素的角色解析：<code>role(${esc(q('.ownerRole'))})</code></div>
-      <div>· 集合本身即人员列表：<code>${esc(q(''))}</code></div>
-    </div>`
-  }
-  const kinds = ASSIGNEE_KINDS.map((k) => `<button class="flow-akind ${cur.kind === k.key ? 'on' : ''}" data-akind="${k.key}" title="${esc(k.hint)}">${esc(k.label)}</button>`).join('')
-  const def = ASSIGNEE_KINDS.find((k) => k.key === cur.kind) || ASSIGNEE_KINDS[0]
-  let picker = ''
-  if (def.key === 'initiator' || def.key === 'initiatorLeader') {
-    picker = `<div class="flow-hint">无需选择：运行期按流程发起人自动解析。</div>`
-  } else if (def.key === 'expr') {
-    picker = `<input data-akind-val value="${esc(cur.value)}" placeholder="如 role(fin),position(cfo)，逗号分隔混合；多实例可用 ${'${'}item.field}">`
-  } else if (def.key === 'orgLeader') {
-    picker = `<div class="flow-hint" style="margin-bottom:5px">选部门 = 该部门领导；留空 = 实例发起组织的领导。</div>${idnSelectHtml('orgs', cur.value)}`
-  } else {
-    picker = idnSelectHtml(def.ent, cur.value)
-  }
-  return `${miHint}<div class="flow-field"><label>办理人类型</label><div class="flow-akinds">${kinds}</div>
-    <div class="flow-hint">${esc(def.hint)}</div></div>
-    <div class="flow-field"><label>${esc(def.label)}${def.ent ? '（联动身份库）' : ''}</label>${picker}</div>`
-}
-
-function approvalTabHtml (b) {
-  const mi = readMultiInstance(b)
-  const modes = [
-    { key: 'single', label: '单人', hint: '一个办理人办结即过' },
-    { key: 'parallel', label: '并行会签', hint: '所有人同时办，按完成条件收口' },
-    { key: 'sequential', label: '顺序或签', hint: '逐个办理' },
-  ]
-  const cur = !mi ? 'single' : (mi.sequential ? 'sequential' : 'parallel')
-  const opts = modes.map((m) => `<button class="flow-akind ${cur === m.key ? 'on' : ''}" data-approval="${m.key}" title="${esc(m.hint)}">${esc(m.label)}</button>`).join('')
-  let detail = ''
-  if (cur !== 'single') {
-    const col = mi ? mi.collection : ''
-    // U7：常见错误——把集合写成表达式 ${xxx} 或带空格。给软提示（不阻断）。
-    const colWarn = /[$\s{}]/.test(col) ? '<div class="flow-hint" style="color:var(--red,#cf222e)">⚠ 集合变量应是纯变量名（如 approvers），不要写 ${} 或空格</div>' : ''
-    detail = `<div class="flow-field"><label>集合变量 (collection)</label>
-        <input data-mi-f="collection" value="${esc(col)}" placeholder="如 approvers；其值为数组，按元素展开办理人" list="flow-mi-collections">
-        <datalist id="flow-mi-collections">${varPathOptionsHtml({ collectionOnly: true })}</datalist>
-        ${colWarn}
-        <div class="flow-hint">会签/或签按此数组变量的元素个数展开子任务。${state.varPaths.some((p) => p.isCollection) ? '↑ 可从已声明的数组变量选。' : '（声明数组类型变量后可下拉选）'}</div></div>
-      <div class="flow-field"><label>元素变量 (elementVariable)</label>
-        <input data-mi-f="elementVariable" value="${esc(mi ? mi.elementVariable : '')}" placeholder="如 approver；每个子任务把当前元素写入此变量"></div>
-      <div class="flow-field"><label>完成条件 (completionCondition)</label>
-        <input data-mi-f="completionCondition" value="${esc(mi ? mi.completionCondition : '')}" placeholder="如 \${nrOfCompletedInstances/nrOfInstances >= 0.5}（过半）">
-        <div class="flow-hint">命中即提前收口剩余子任务；可读内置计数 nrOfInstances 等。</div></div>`
-  }
-  return `<div class="flow-field"><label>审批方式</label><div class="flow-akinds">${opts}</div></div>${detail}`
-}
-
-function formTabHtml (el, b) {
-  let h = field('绑定表单 (cmx:formKey)', 'formKey', getFormAttr(b, 'formKey'), '如 pay.review；办理人点开待办时渲染此表单')
-  h += selectField('表单模式 (formMode)', 'formMode',
-    [{ value: 'approve', label: '审批（同意/驳回）' }, { value: 'edit', label: '可编辑' }, { value: 'readonly', label: '只读' }],
-    getFormAttr(b, 'formMode') || 'approve')
-  h += field('可写字段 (formFields)', 'formFields', getFormAttr(b, 'formFields'), '逗号分隔；限制本环节可改哪些字段（可空）')
-  const fk = getFormAttr(b, 'formKey')
-  const wsId = wsNodeIdFor(state.selectedKey, el.id)
-  h += `<div class="flow-field">
-    <button class="flow-btn primary block" data-edit-ws-node ${fk ? '' : 'disabled'}>
-      <ui5-icon name="form"></ui5-icon> 编辑表单工作台</button>
-    <div class="flow-hint">${fk
-      ? `打开工作区节点对话框编辑「${esc(wsId)}」（content=业务表单/菜单、property=业务视图）；保存后自动把 formKey=<b>${esc(fk)}</b> 绑定到该工作台。`
-      : '先填「绑定表单 (cmx:formKey)」再编辑工作台。'}</div>
-  </div>`
-  return h
-}
-
-function ccTabHtml (b) {
-  const cc = (b.$attrs && (b.$attrs['cmx:cc'] || b.$attrs.cc)) || ''
-  return `<div class="flow-field"><label>抄送 (cmx:cc)</label>
-    <input data-prop="cc" value="${esc(cc)}" placeholder="如 role(audit),user(u_ceo)；办结时知会这些人（只读旁路）">
-    <div class="flow-hint">抄送不阻塞流程，收件人在「抄送我的」看到只读副本。支持 role()/position()/org()/user() 混合。</div></div>`
-}
-
-// 读 userTask 的 multiInstance 现状（从 businessObject.loopCharacteristics）。
-function readMultiInstance (b) {
-  const lc = b.loopCharacteristics
-  if (!lc) return null
-  return {
-    sequential: !!lc.isSequential,
-    collection: lc.collection || lc.get?.('collection') || (lc.$attrs && (lc.$attrs['flowable:collection'] || lc.$attrs.collection)) || '',
-    elementVariable: lc.elementVariable || lc.get?.('elementVariable') || '',
-    completionCondition: (lc.completionCondition && (lc.completionCondition.body || lc.completionCondition)) || '',
-  }
 }
 
 // ————————————————————— 子流程变量映射（P5） —————————————————————
@@ -1974,16 +1811,6 @@ function field (label, prop, val, hint) {
   return `<div class="flow-field"><label>${esc(label)}</label>` +
     `<input data-prop="${esc(prop)}" value="${esc(val)}">` +
     (hint ? `<div class="flow-hint">${esc(hint)}</div>` : '') + `</div>`
-}function selectField (label, prop, opts, cur, hint) {
-  // opts 支持纯字符串数组，或 {value,label} 对象数组（D3：给 formMode 等中文标签）。
-  const o = opts.map((v) => {
-    const val = (v && typeof v === 'object') ? v.value : v
-    const lab = (v && typeof v === 'object') ? v.label : v
-    return `<option value="${esc(val)}" ${val === cur ? 'selected' : ''}>${esc(lab)}</option>`
-  }).join('')
-  return `<div class="flow-field"><label>${esc(label)}</label>` +
-    `<select data-prop="${esc(prop)}">${o}</select>` +
-    (hint ? `<div class="flow-hint">${esc(hint)}</div>` : '') + `</div>`
 }
 function sec (t) { return `<div class="flow-sec">${esc(t)}</div>` }
 
@@ -2120,52 +1947,6 @@ function setEndTerminate (el, terminate) {
   const kept = (b.eventDefinitions || []).filter((d) => !(d.$type || '').endsWith('TerminateEventDefinition'))
   const defs = terminate ? [...kept, moddle.create('bpmn:TerminateEventDefinition', {})] : kept
   modeling.updateProperties(el, { eventDefinitions: defs.length ? defs : undefined })
-}
-
-// 本节点表单工作台的确定性 id（清洗成 SAFE_ID：仅 [A-Za-z0-9._-]，无冒号/尖括号）。
-function wsNodeIdFor (defKey, nodeId) {
-  const clean = (s) => String(s || '').replace(/[^A-Za-z0-9._-]+/g, '_')
-  return `flow-form-${clean(defKey || 'def')}-${clean(nodeId || 'node')}`.slice(0, 128)
-}
-
-// 向门户 shell 派发 portal-help-action（穿透 shadow bubble 到 portal-app）。sourceEl 在门户 DOM 内。
-function dispatchPortalAction (sourceEl, detail) {
-  const ev = () => new CustomEvent('portal-help-action', { detail, bubbles: true, composed: true })
-  try { if (sourceEl?.dispatchEvent) { sourceEl.dispatchEvent(ev()); return true } } catch {}
-  try { document.dispatchEvent(ev()); return true } catch {}
-  return false
-}
-
-// 点「编辑表单工作台」：① 打开已有工作区节点对话框编辑该 workspace node（门户 shell 处理，存 nodes.json）；
-// ② 监听保存事件，把 formKey → workspaceNode 落 /api/flow/forms 注册表（kind='workspace'）。
-async function openWsNodeEditor (sourceEl) {
-  const el = state.selectedElement
-  if (!el) return
-  const fk = getFormAttr(el.businessObject, 'formKey')
-  if (!fk) { toast('请先填「绑定表单 (cmx:formKey)」'); return }
-  const wsId = wsNodeIdFor(state.selectedKey, el.id)
-  // 保存成功后自动把 formKey 绑到该工作台（一次即可；用 once 监听）。
-  const onSaved = async (e) => {
-    const savedId = e?.detail?.id
-    if (savedId && savedId !== wsId) return   // 不是本节点的工作台
-    try {
-      // 已有绑定先 GET 合并原行（只更新 workspaceNode/title），防整行 upsert 覆盖管理页
-      // 维护的 console/bizTable/pkField 等字段；查不到（data=null）或查询失败按新注册 4 字段全量。
-      let body = { formKey: fk, kind: 'workspace', workspaceNode: wsId, title: `流程表单工作台 · ${fk}` }
-      try {
-        const b = await apiJson('/api/flow/forms/detail', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ formKey: fk }) })
-        if (b && b.formKey) { const { seeded, ...rest } = b; body = { ...rest, formKey: fk, kind: 'workspace', workspaceNode: wsId, title: body.title } }
-      } catch { /* 注册表查询失败 → 按新注册，不阻断 */ }
-      await apiJson('/api/flow/forms/save', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(body),
-      })
-      toast(`已绑定 formKey=${fk} → 工作台 ${wsId}`)
-    } catch (err) { toast('绑定注册表失败: ' + err.message) }
-  }
-  try { document.addEventListener('workspace-node-saved', onSaved, { once: true }) } catch {}
-  const ok = dispatchPortalAction(sourceEl, { kind: 'editWorkspaceNode', id: wsId })
-  if (!ok) { try { document.removeEventListener('workspace-node-saved', onSaved) } catch {}; toast('无法打开工作区节点对话框') }
 }
 
 /** property 区的 DAM 归属下拉（写 state.defDam，保存草稿时随请求落库）。 */
@@ -2306,8 +2087,6 @@ function bindProperty (root) {
     const el = state.selectedElement
     if (el && el.type === 'bpmn:CallActivity') openSubflow(el)
   })
-  // 打开工作区节点对话框编辑本节点的表单工作台。
-  root.querySelector('[data-edit-ws-node]')?.addEventListener('click', (e) => openWsNodeEditor(e.currentTarget))
   // ⑤ 变量声明：跳到「数据模型」页签编辑（内联，不再开全屏遮罩）+ 编辑器内 data-var-* 事件。
   root.querySelector('[data-open-vars]')?.addEventListener('click', () => { state.propTab = 'model'; refreshView('property') })
   bindVarDialog(root)
@@ -2683,7 +2462,7 @@ async function subPublish () {
     })
     if (sn.calledKey) await reloadSubVariants(sn.calledKey)
     await loadDefs()
-    toast('子流程已发布 ' + r.key + ' v' + r.version)
+    toast('子流程已发布 ' + r.key + ' v' + r.version + '；审批对象请到【审批定义】工作台按组织配置')
     refreshContentChrome(); refreshView('explorer'); refreshView('property')
   } catch (e) { toast('发布子流程失败: ' + e.message) }
 }
@@ -2994,7 +2773,7 @@ const ZH_CN = {
   // 多实例/循环标记
   'Loop': '循环',
   'Parallel multi-instance': '并行多实例（会签）',
-  'Sequential multi-instance': '顺序多实例（或签）',
+  'Sequential multi-instance': '串行会签',
   'Ad-hoc': '即席',
   // 对齐分布
   'Align elements': '对齐元素',
@@ -3101,7 +2880,7 @@ async function bootCanvas (root, host) {
     })
     state.modeler.on('element.changed', (e) => {
       if (state.selectedElement && state.selectedElement.id === e.element.id) refreshView('property')
-      // ① 徽章随节点属性变化即时更新（办理人/会签/子流程 key 改了立刻反映）。去抖到下一帧。
+      // ① 徽章随节点属性变化即时更新（子流程 key 等改了立刻反映）。去抖到下一帧。
       if (state.__badgeRaf) cancelAnimationFrame(state.__badgeRaf)
       state.__badgeRaf = requestAnimationFrame(() => { state.__badgeRaf = null; renderNodeBadges() })
       refreshOutline() // 元素改名/属性变 → 大纲项文案随之更新
@@ -3162,9 +2941,10 @@ async function openDiagram (xml, modeler, canvasEl) {
   const m = modeler || activeModeler()
   if (!m) return
   try {
-    // 兼容旧图/导入图：可能没声明 xmlns:cmx 或 xmlns:flowable。缺声明时在其上配办理人/子流程键/
-    // 会签集合，cmx:* 与 flowable:* 属性会在 saveXML 时被 bpmn-js moddle 静默丢弃（E1 静默数据丢失）。
-    // 载入前补齐两个命名空间声明即可正常回写。幂等，已声明则不动；兼容 <definitions> 各前缀。
+    // 兼容旧图/导入图：可能没声明 xmlns:cmx 或 xmlns:flowable。缺声明时在其上配委托实现/决策表/
+    // 子流程键/定时器等扩展属性，cmx:* 与 flowable:* 属性会在 saveXML 时被 bpmn-js moddle 静默丢弃
+    // （E1 静默数据丢失）。载入前补齐两个命名空间声明即可正常回写。幂等，已声明则不动。
+    // 注：审批属性（flowable:assignee / candidateGroups / cmx:approval 等）已废弃，新契约图上不存在。
     const defTagRe = /<(?:\w+:)?definitions\b/
     if (!/xmlns:cmx\s*=/.test(xml)) {
       xml = xml.replace(defTagRe, '$& xmlns:cmx="http://cmx/flow"')
@@ -3192,9 +2972,9 @@ async function openDiagram (xml, modeler, canvasEl) {
   }
 }
 
-// ① 业务化节点徽章：用 bpmn-js 官方 overlays 给节点叠加「一眼可辨」的类型徽标（会签/或签/
-// 定时器/子流程/消息/服务/规则）。overlay 是官方 HTML 注解，随缩放平移自动跟随，且**绝不
-// 会像自定义 renderer 那样因异常把画布画空**——安全增强。每次重画先清本类 overlay 再叠。
+// ① 业务化节点徽章：用 bpmn-js 官方 overlays 给节点叠加「一眼可辨」的类型徽标（定时器/子流程/
+// 消息/服务/规则；审批类徽章已随去审批化移除）。overlay 是官方 HTML 注解，随缩放平移自动跟随，
+// 且**绝不会像自定义 renderer 那样因异常把画布画空**——安全增强。每次重画先清本类 overlay 再叠。
 const BADGE_TYPE = 'cmx-node-badge'
 function renderNodeBadges () {
   const m = activeModeler()
@@ -3218,17 +2998,6 @@ function badgesFor (el) {
   if (!b) return []
   const out = []
   const t = el.type
-  // 会签 / 或签（多实例）。
-  if (t === 'bpmn:UserTask' && b.loopCharacteristics) {
-    out.push(b.loopCharacteristics.isSequential
-      ? { cls: 'seq', icon: 'sort', title: '顺序或签（逐个办理）', text: '或签' }
-      : { cls: 'par', icon: 'multiselect-all', title: '并行会签（同时办理）', text: '会签' })
-  }
-  // 用户任务办理人类型（角色/岗位/关系型）小标，帮助一眼看清「谁办」。
-  if (t === 'bpmn:UserTask') {
-    const who = assigneeBadge(b)
-    if (who) out.push(who)
-  }
   // 服务任务。
   if (t === 'bpmn:ServiceTask') out.push({ cls: 'svc', icon: 'settings', title: '服务任务（调外部/delegate）', text: '服务' })
   // 业务规则任务（决策表）。
@@ -3252,22 +3021,6 @@ function badgesFor (el) {
     out.push({ cls: 'term', icon: 'sys-cancel', title: '终止事件（一票否决整个流程）', text: '终止' })
   }
   return out
-}
-
-// 从 userTask 反推办理人徽章（复用属性面板的 readAssignee 语义，只出「非静态人」的类型标）。
-function assigneeBadge (b) {
-  let cur
-  try { cur = readAssignee(b) } catch { return null }
-  if (!cur) return null
-  const map = {
-    role: { cls: 'who', icon: 'group', title: '按角色派单', text: '角色' },
-    position: { cls: 'who', icon: 'employee', title: '按岗位派单', text: '岗位' },
-    org: { cls: 'who', icon: 'org-chart', title: '按部门派单', text: '部门' },
-    orgLeader: { cls: 'who', icon: 'manager', title: '部门领导审批', text: '领导' },
-    initiator: { cls: 'who', icon: 'person-placeholder', title: '发起人本人', text: '发起人' },
-    initiatorLeader: { cls: 'who', icon: 'manager', title: '发起人上级', text: '上级' },
-  }
-  return map[cur.kind] || null
 }
 
 // businessObject 是否含某类 eventDefinition（前缀无关，按类名尾匹配）。
@@ -3438,8 +3191,6 @@ function applyPropTo (el, prop, value) {
   const moddle = activeModeler().get('moddle')
   try {
     if (prop === 'name') modeling.updateProperties(el, { name: value })
-    else if (prop === 'assignee') modeling.updateProperties(el, { 'flowable:assignee': value || undefined })
-    else if (prop === 'candidateGroups') modeling.updateProperties(el, { 'flowable:candidateGroups': value || undefined })
     else if (prop === 'calledElement') modeling.updateProperties(el, { calledElement: value || undefined })
     else if (prop === 'calledKey') setCalledKey(el, value)
     else if (prop === 'dimKey') {
@@ -3453,11 +3204,6 @@ function applyPropTo (el, prop, value) {
     else if (prop === 'messageName') setAttrKey(el, 'cmx:message', value, ['cmx:message', 'message'])
     else if (prop === 'correlationVar') setAttrKey(el, 'cmx:correlationVar', value, ['cmx:correlationVar', 'correlationVar'])
     else if (prop === 'timerDuration') setTimerDuration(el, value)
-    else if (prop === 'formKey' || prop === 'formMode' || prop === 'formFields') setFormAttr(el, prop, value)
-    else if (prop === 'cc') {
-      // 抄送：走 cmx:cc 扩展属性（编译器按本地名 cc 解析）。直传前缀名增删，勿传 { $attrs }。
-      modeling.updateProperties(el, { 'cmx:cc': value || undefined, cc: undefined })
-    }
     else if (prop === 'documentation') {
       const arr = value ? [moddle.create('bpmn:Documentation', { text: value })] : undefined
       modeling.updateProperties(el, { documentation: arr })
@@ -3610,153 +3356,18 @@ function setDefaultFlow (flowId) {
   } catch (e) { toast('设置默认流失败: ' + e.message) }
 }
 
-// ————————————————————— UserTask 分页签绑定 + 写回（P3） —————————————————————
+// ————————————————————— UserTask 属性面板绑定（批4 §5.2 去审批化） —————————————————————
 
 function bindUserTaskTabs (root) {
   const el = state.selectedElement
   if (!el || el.type !== 'bpmn:UserTask') return
-  // 页签切换。
+  // 页签切换（现仅「基本」一页，保留结构便于日后扩展）。
   root.querySelectorAll('[data-uttab]').forEach((btn) => btn.addEventListener('click', () => {
     state.utTab = btn.dataset.uttab
-    ensureIdnForTab()
     refreshProp()
   }))
-  // 办理人类型单选。
-  root.querySelectorAll('[data-akind]').forEach((btn) => btn.addEventListener('click', () => {
-    setAssigneeKind(btn.dataset.akind)
-  }))
-  // 身份选择器（下拉）→ 写回。
-  root.querySelector('[data-idn-pick]')?.addEventListener('change', (e) => applyAssigneeValue(e.target.value))
-  // 身份选择器（文本框，外接/未加载时）→ 写回。
-  root.querySelector('[data-idn-text]')?.addEventListener('change', (e) => applyAssigneeValue(e.target.value))
-  // 表达式办理人。
-  root.querySelector('[data-akind-val]')?.addEventListener('change', (e) => applyAssigneeValue(e.target.value))
-  // 审批方式单选。
-  root.querySelectorAll('[data-approval]').forEach((btn) => btn.addEventListener('click', () => {
-    setApprovalMode(btn.dataset.approval)
-  }))
-  // multiInstance 明细字段。
-  root.querySelectorAll('[data-mi-f]').forEach((inp) => inp.addEventListener('change', () => {
-    setMultiInstanceField(inp.dataset.miF, inp.value)
-  }))
-  // 首次进办理人/抄送页签时懒加载身份列表。
-  ensureIdnForTab()
-}
-
-// 当前页签需要身份列表时懒加载（办理人/抄送）。加载完重渲让下拉出现。
-async function ensureIdnForTab () {
-  if (state.utTab !== 'assignee' && state.utTab !== 'cc') return
-  // 已加载则不重复。
-  if (state.idnCache.__loaded) return
-  state.idnCache.__loaded = true
-  try {
-    // 先探模式（external 时列表可能空，退化文本框）。
-    const m = await apiJson('/api/flow/identity/mode', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({}) }).catch(() => null)
-    state.idnMode = m ? m.mode : 'external'
-    for (const ent of ['orgs', 'roles', 'positions', 'users']) {
-      try {
-        const d = await apiJson('/api/flow/identity/list', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ entity: ent }) })
-        state.idnCache[ent] = d.items || []
-      } catch { state.idnCache[ent] = [] }
-    }
-  } catch { /* 身份端点不可用：保持文本框退化 */ }
-  refreshProp()
-}
-
-// 切办理人类型：清掉旧的三处办理人属性，按新类型的空值重写（值待选择器填）。
-function setAssigneeKind (kind) {
-  const el = state.selectedElement
-  if (!el) return
-  state.assigneeKind[el.id] = kind // 记住显式选择：切到需值类型时值暂空，避免重渲反推回落 user
-  const def = ASSIGNEE_KINDS.find((k) => k.key === kind) || ASSIGNEE_KINDS[0]
-  // 无参关系型 / 发起人类：直接写定值。
-  if (kind === 'initiator' || kind === 'initiatorLeader') {
-    writeAssigneeAttrs(el, 'candidates', def.expr(''))
-  } else {
-    // 需要值的类型：先清空，等选择器/文本框填值。保留 state.utTab。
-    writeAssigneeAttrs(el, def.attr, '')
-  }
-  refreshProp()
-}
-
-// 选择器/文本框选定值 → 按当前类型的 expr 规则写回。
-function applyAssigneeValue (value) {
-  const el = state.selectedElement
-  if (!el) return
-  const inferred = readAssignee(el.businessObject)
-  // 同 assigneeTabHtml：属性为空时以记忆的显式类型为准，否则选中角色/岗位的值会被当成 user 直派写入。
-  const isEmpty = inferred.kind === 'user' && inferred.value === ''
-  const kind = (isEmpty && state.assigneeKind[el.id]) ? state.assigneeKind[el.id] : inferred.kind
-  const def = ASSIGNEE_KINDS.find((k) => k.key === kind) || ASSIGNEE_KINDS[0]
-  const expr = def.expr(value)
-  writeAssigneeAttrs(el, def.attr, expr)
-  // 不整段重渲（避免打断选择），仅在需要时由用户切页签触发。
-}
-
-// 统一写办理人：清掉 assignee/candidateGroups/candidates 三处，只写目标属性。
-// attr='assignee' → flowable:assignee；attr='candidates' → cmx:candidates（编译器按本地名 candidates 解析）。
-// ⚠ 必须用带前缀的属性名逐项增删（undefined=删除），不能 updateProperties(el,{ $attrs:{...} })——
-//    后者会被 bpmn-js 当成名为 "$attrs" 的普通属性塞进 businessObject.$attrs.$attrs，旧值清不掉
-//    （实测根因：切「角色/岗位」后旧 flowable:assignee 残留 → readAssignee 反推回落「指定人员」）。
-function writeAssigneeAttrs (el, attr, value) {
-  const props = {
-    'flowable:assignee': undefined, assignee: undefined,
-    'flowable:candidateGroups': undefined, candidateGroups: undefined,
-    'cmx:candidates': undefined, candidates: undefined,
-  }
-  if (value) {
-    if (attr === 'assignee') props['flowable:assignee'] = value
-    else props['cmx:candidates'] = value
-  }
-  try {
-    activeModeler().get('modeling').updateProperties(el, props)
-  } catch (e) { toast('设置办理人失败: ' + e.message) }
-}
-
-// 切审批方式：single = 删 loopCharacteristics；parallel/sequential = 建/改 multiInstanceLoopCharacteristics。
-function setApprovalMode (mode) {
-  const el = state.selectedElement
-  if (!el || !activeModeler()) return
-  const moddle = activeModeler().get('moddle')
-  const modeling = activeModeler().get('modeling')
-  try {
-    if (mode === 'single') {
-      modeling.updateProperties(el, { loopCharacteristics: undefined })
-    } else {
-      const b = el.businessObject
-      let lc = b.loopCharacteristics
-      if (!lc || lc.$type !== 'bpmn:MultiInstanceLoopCharacteristics') {
-        lc = moddle.create('bpmn:MultiInstanceLoopCharacteristics', {})
-      }
-      lc.isSequential = (mode === 'sequential')
-      modeling.updateProperties(el, { loopCharacteristics: lc })
-    }
-  } catch (e) { toast('设置审批方式失败: ' + e.message) }
-  refreshProp()
-}
-
-// 写 multiInstance 明细字段（collection/elementVariable/completionCondition）。
-function setMultiInstanceField (f, value) {
-  const el = state.selectedElement
-  if (!el || !activeModeler()) return
-  const moddle = activeModeler().get('moddle')
-  const modeling = activeModeler().get('modeling')
-  const b = el.businessObject
-  let lc = b.loopCharacteristics
-  if (!lc) { lc = moddle.create('bpmn:MultiInstanceLoopCharacteristics', {}); }
-  try {
-    if (f === 'collection') {
-      // 用 cmx/flowable 扩展属性存 collection（编译器按本地名 collection 读）。
-      const attrs = { ...(lc.$attrs || {}) }
-      if (value) attrs['flowable:collection'] = value; else { delete attrs['flowable:collection']; delete attrs.collection }
-      lc.$attrs = attrs
-    } else if (f === 'elementVariable') {
-      lc.elementVariable = value || undefined
-    } else if (f === 'completionCondition') {
-      lc.completionCondition = value ? moddle.create('bpmn:FormalExpression', { body: value }) : undefined
-    }
-    modeling.updateProperties(el, { loopCharacteristics: lc })
-  } catch (e) { toast('设置会签参数失败: ' + e.message) }
+  // 跳转「审批定义」工作台：审批对象（办理人/会签/表单/抄送）按 (流程 × 组织) 配置。
+  root.querySelector('[data-open-approval-def]')?.addEventListener('click', () => openApprovalDefWorkbench())
 }
 
 // ————————————————————— 数据/动作 —————————————————————
@@ -3824,7 +3435,7 @@ async function loadDef (key, version) {
     const d = state.definitions.find((x) => x.key === key)
     let v = version
     if (v === undefined) v = d ? defVersion(d) : null
-    const detail = await apiJson('/api/flow/definitions/detail', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ key, version: v == null ? undefined : v }) })
+    const detail = await apiJson('/api/flow/definitions/detail', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ key, version: v == null ? undefined : Number(v) }) })
     if (!detail.bpmnXml) { toast('该版本无 XML'); return }
     state.selectedKey = key
     state.name = detail.name || key
@@ -4046,7 +3657,8 @@ async function doPublish (note) {
     state.versionError = ''
     await loadDefs()
     refreshContentChrome()
-    toast('已发布 ' + r.key + ' v' + r.version + '（重启服务装载新版）')
+    // P0 §5.7：发布成功非阻断提示——提醒按组织配置审批对象（informational，不拦截、不跳转）。
+    toast('已发布 ' + r.key + ' v' + r.version + '（重启服务装载新版）；审批对象请到【审批定义】工作台按组织配置')
   } catch (e) { state.versionError = '发布失败: ' + e.message; toast('发布失败: ' + e.message); refreshContentChrome() }
 }
 
@@ -4381,8 +3993,7 @@ function styleCss () {
   .cmx-badge{display:inline-flex;align-items:center;gap:2px;height:17px;padding:0 5px;border-radius:9px;font-size:10px;font-weight:600;line-height:1;color:var(--sapGroup_ContentBorderColor, #ffffff);white-space:nowrap;box-shadow:0 1px 2px rgba(0,0,0,.18)}
   .cmx-badge ui5-icon{width:10px;height:10px;color: #fff;min-width:10px}
   .cmx-badge i{font-style:normal}
-  .cmx-badge.par{background:#8250df} .cmx-badge.seq{background:#6639ba}
-  .cmx-badge.who{background:var(--sapInformationElementColor, #0969da)} .cmx-badge.svc{background:#57606a}
+  .cmx-badge.svc{background:#57606a}
   .cmx-badge.rule{background:var(--sapCriticalElementColor, #bf8700)} .cmx-badge.sub{background:var(--sapPositiveElementColor, #1a7f37)}
   .cmx-badge.msg{background:var(--sapCriticalElementColor, #bc4c00)} .cmx-badge.timer{background:var(--sapNegativeElementColor, #cf222e)}
   .cmx-badge.term{background:var(--sapNegativeElementColor, #82071e)}
@@ -4607,14 +4218,12 @@ function styleCss () {
   .flow-uttab:hover{color:var(--ink)}
   .flow-uttab.on{color:var(--brand-d);border-bottom-color:var(--brand)}
   .flow-utbody{}
-  .flow-akinds{display:flex;flex-wrap:wrap;gap:5px;margin-top:2px}
-  .flow-akind{font:inherit;font-size:12px;font-weight:600;padding:5px 11px;border:1px solid var(--line);border-radius:20px;background:var(--tile);color:var(--muted);cursor:pointer;transition:all .13s}
-  .flow-akind:hover{border-color:var(--brand-line);color:var(--brand);background:var(--brand-soft)}
-  .flow-akind.on{background:var(--brand);color:var(--brand-ink);border-color:var(--brand);box-shadow:0 2px 8px var(--glow)}
-  .flow-utbody select[data-idn-pick]{width:100%;height:30px;font:inherit;font-size:13px;border:1px solid var(--line);border-radius:7px;padding:0 8px;background:var(--tile);color:var(--ink)}
-  .flow-utbody select[data-idn-pick]:focus{outline:none;border-color:var(--brand-line);box-shadow:0 0 0 3px var(--brand-soft)}
-  .flow-utbody input[data-idn-text],.flow-utbody input[data-akind-val],.flow-utbody input[data-mi-f]{width:100%;font:inherit;font-size:13px;border:1px solid var(--line);border-radius:7px;padding:7px 10px;background:var(--tile);color:var(--ink)}
   .flow-utbody input:focus{outline:none;border-color:var(--brand-line);box-shadow:0 0 0 3px var(--brand-soft)}
+  /* UserTask 基本页签的「审批定义」跳转提示条：全部走 .flow 令牌（--brand* 系 color-mix 派生自 --sap*），暗色/Neo 皮肤自动适配。 */
+  .flow-approval-jump{display:flex;align-items:center;gap:7px;width:100%;margin-top:10px;padding:8px 12px;font:inherit;font-size:12px;font-weight:600;line-height:1.5;color:var(--brand-d);text-align:left;background:var(--brand-soft);border:1px solid var(--brand-line);border-radius:8px;cursor:pointer;transition:box-shadow .13s}
+  .flow-approval-jump:hover{box-shadow:0 0 0 3px var(--brand-soft)}
+  .flow-approval-jump:focus-visible{outline:none;border-color:var(--brand);box-shadow:0 0 0 3px var(--brand-soft)}
+  .flow-approval-jump ui5-icon{width:13px;height:13px;min-width:13px;flex:none;color:var(--brand)}
   /* 子流程变量映射（P5） */
   .flow-vm-head{display:flex;justify-content:space-between;align-items:center;font-size:12px;font-weight:700;color:var(--muted);margin-bottom:6px}
   .flow-vm-row{display:flex;align-items:center;gap:5px;margin-bottom:5px}

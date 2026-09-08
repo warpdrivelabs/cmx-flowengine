@@ -16,6 +16,8 @@ userTask 候选人表达式 ──令牌到达──► AssigneeResolver.resolve
 
 解析结果：**0 人**→回退静态 assignee；**1 人**→直派；**≥2 人**→落候选池待认领（`claim`）。
 
+> **⚠ P0 起（2026-09-07）候选人表达式不再写在 BPMN 节点上**——「节点零审批属性」是新契约，同样的表达式语义（七种 CandidateKind）迁移到**审批定义**的 `objects[].kind / value`（见 §4.10）。§4.2 的 XML 写法保留为历史语法参考；解析器与三种身份后端不变，只是调用点从编译期 BPMN 属性变为运行期审批定义配置。
+
 ## 4.2 候选人表达式语法
 
 写在 userTask 属性上（前缀无关）：
@@ -309,7 +311,7 @@ curl -X POST http://127.0.0.1:8091/api/flow/v1/tasks/<taskId>/claim \
 关系型候选人（`initiator`/`initiatorLeader`）依赖 `ResolveContext`：
 
 - **发起人**：发起流程时把 `initiator` 放进变量，或由前端/网关注入当前登录用户；引擎从实例变量 `initiator` 取。
-- **组织**：发起时传 `orgId`（同时驱动子流程组织路由，见 [03](03-subprocess.md)）。
+- **组织**：发起时传 `orgId`（同时驱动子流程组织路由，见 [03](03-subprocess.md)）。P0 起未传 `orgId` 时按生效组织回退链解析（发起参数 → 发起人主属组织，两者皆缺即提交闸 400，见 §4.12）。
 
 ```bash
 curl -X POST http://127.0.0.1:8091/api/flow/v1/instances \
@@ -319,6 +321,103 @@ curl -X POST http://127.0.0.1:8091/api/flow/v1/instances \
        "variables":{"initiator":"u_staff","days":3}}'
 # 后续 initiatorLeader 节点 → 解析出 u_staff 所属组织(ap)的领导
 ```
+
+## 4.10 审批定义：组织 × 流程维度的审批配置（P0 抽离）
+
+P0 起**审批配置不再写死在 BPMN 上**：一条**审批定义** =（流程 `def_key` × 组织 `org_id`）的整体配置文档，内含该流程全部审批节点的 `NodeApproval`。同一份流程定义被多个组织共享时，审批配置各自独立、互不影响；子组织缺省**继承**上级组织的配置。
+
+### 双表版本化模型（落租户运行态库，与 `cmx_flow_*` 同库）
+
+| 表 | 键 | 内容 |
+|----|----|------|
+| `cmx_flow_approval_def` | PK `(def_key, org_id)` | 激活指针 `active_version` + 服务端身份审计 `updated_by` / `updated_at` |
+| `cmx_flow_approval_def_version` | `id` VARCHAR(36) PK，`UNIQUE(def_key, org_id, version)` | 内容 JSONB 全量快照 `{nodes:{bpmnId:NodeApproval}}` + `note` / `activated_at` / `activated_by` |
+
+- **保存即整体落新版本并激活**；版本列表即修改记录（审计视图），可激活历史版本**回滚**。
+- 组织树在 IAM 库（跨库无外键）：**组织删除会产生悬空配置**——合法状态，靠 `/approval-defs/dangling` 对账兜底处置（§4.13）。
+
+### NodeApproval 节点配置（JSON camelCase + 枚举 SCREAMING_SNAKE_CASE）
+
+```jsonc
+{
+  "inherit": true,               // 缺省 true=继承上级组织；false=本组织本地配置生效
+  "mode": "SINGLE",              // SINGLE | ANY | PARALLEL_COUNTERSIGN | SEQUENTIAL_COUNTERSIGN
+  "objects": [                   // 办理人对象（kind 语义同 §4.2 七种 CandidateKind）
+    { "kind": "POSITION", "value": "df_mgr" },
+    { "kind": "ORG_LEADER", "value": "" }
+  ],
+  "assignWay": "NONE",           // P0 仅 NONE；「由制单/上级节点指定」为 P1（保存校验拒绝）
+  "collectionVar": "approvers",  // 元素驱动集合变量（与 objects 为组合语义，见 §4.12）
+  "elementVar": "approver",      // 每个子任务携带当前元素的变量名
+  "completionCondition": null,   // 完成条件（缺省按 mode 折叠，见 §4.12）
+  "emptyPolicy": "INCIDENT",     // INCIDENT | AUTO_PASS | ASSIGN
+  "fallbackAssignee": null,      // emptyPolicy=ASSIGN 的兜底人（空/无效仍 INCIDENT）
+  "selfApproval": "NORMAL",      // NORMAL | AUTO_PASS（发起人自审自动通过）
+  "form": { "formKey": "review_form", "formMode": "approve", "formFields": ["amount", "remark"] },
+  "cc": [ { "kind": "USER", "value": "u_9" } ]
+}
+```
+
+全字段带缺省值，JSON 省略即取缺省：`inherit=true` / `mode=SINGLE` / `emptyPolicy=INCIDENT` / `selfApproval=NORMAL`（**显式勾选才自动通过**，防「发起人确认」类节点整体静默空转）。`form` 与 `cc` 为 **live 语义**：查看待办/办结抄送时读最新激活版本，不随实例冻结。
+
+## 4.11 继承解析与组织树
+
+- **`resolve_by_ancestry`**：解析某节点生效配置时，从生效组织出发沿组织祖先链**向上**（近 → 远，深度上限 **32**），第一个 `inherit=false` 的节点配置即命中（附生效来源 `resolvedFromOrg`）；全链无任何配置 = **未解析**。
+- 组织树来源 **IAM 库**：identity local 模式查 `fid_org`（§4.4），外接查 `cmx_org`（§4.5）——两表同构（`parent_id` + `path` 物化路径）。
+- 组织祖先链有**进程内 TTL 60s 缓存**：组织树变更后，继承关系的传播延迟 **≤60s**。
+- **组织删除**是审批定义悬空的合法来源之一（跨库无外键），悬空项由对账接口兜底暴露（§4.13）。
+
+## 4.12 运行语义（双通道 / mode 折叠 / 空策略 / 自审 / 生效组织与提交闸）
+
+### 双通道组合语义（objects × collectionVar）
+
+| objects | collectionVar | 行为 |
+|---------|---------------|------|
+| 非空 | 空 | 对象解析出人集，按人展开任务 |
+| 空 | 非空 | 元素值即用户 id，直派 |
+| 非空 | 非空 | **元素插值后逐条解析**——`objects[].value` 支持 `${item.xxx}` 引用当前元素 |
+
+### mode 折叠（运行态）
+
+| mode | 行为 |
+|------|------|
+| `SINGLE` | 无多实例域，单任务，办结即过 |
+| `ANY`（或签） | 并发派发，缺省注入完成条件 `nrOfCompletedInstances >= 1`——**一人通过即收口**，其余未办结任务作废（CANCELED，见 [07 §7.13](07-task-operations.md)） |
+| `PARALLEL_COUNTERSIGN` | 并行会签：齐头并进，全员完成（或显式 `completionCondition` 命中）收口 |
+| `SEQUENTIAL_COUNTERSIGN` | 串行会签：逐个办理（顺序 MI 懒展开） |
+
+### 空审批人策略 emptyPolicy
+
+| 值 | 行为 |
+|----|------|
+| `INCIDENT`（缺省） | 令牌停故障态（Incident）+ 台账，可见可处置；改配置/组织数据后 retry 恢复（见 [09 §9.5](09-operations-and-admin.md)） |
+| `AUTO_PASS` | 以 system 身份落一条已办结任务留痕，流程继续 |
+| `ASSIGN` | 转 `fallbackAssignee`；兜底人空/无效仍落 INCIDENT |
+
+### 发起人自审 selfApproval
+
+- `NORMAL`（缺省）：发起人恰为办理人时照常审批。
+- `AUTO_PASS`：**仅 Single 通道且解析恰为发起人一人**时自动通过；多实例域（含解析恰为一人的域）一律不消费，保留发起人一票。
+
+### 生效组织回退链（D1）与提交闸
+
+发起时按 **发起参数 `orgId` → 发起人主属组织** 两级回退确定生效组织；闸通过后回写 `instance.org_id` 并留痕变量 `__orgSource`（`param` / `primary`）。**两者皆缺（或解析不到）→ 发起被拒（400）**——M2M 系统键发起（无用户身份）**必须显式指定 `orgId`**。
+
+**提交闸**：`start_process` 时对该流程**全部 userTask 节点逐个解析**审批定义，缺一即 **HTTP 400 `ApprovalGateMissing`**（响应一次列全缺失节点）；`callActivity` 子流程在子闸失败时转 Incident（见 [09](09-operations-and-admin.md)）。
+
+## 4.13 REST 端点与前端工作台
+
+REST 十端点（全部 POST + JSON body，逐端点契约见 [06 §6.7](06-rest-api-reference.md)）：
+
+`POST /approval-defs/orgs`（组织扁平行）｜ `/flows`（**后端分页**流程清单：keyword + 分组过滤（groupId/ungrouped）+ page/pageSize，定义库全量口径，行含审批节点 + anyOrgConfigured）｜ `/detail`｜ `/coverage`（继承解析预览）｜ `/startable`（发起预检，双口径）｜ `/save`（整体新版本+激活）｜ `/versions/list`｜ `/versions/activate`（回滚）｜ `/delete`｜ `/dangling`（悬空对账）
+
+前端：门户菜单「**流程管理 → 审批定义**」，两级页面（对齐经典「组织树 + 流程列表 + 审批定义入口」）——**第一级 列表页**（`approval-def-list.js`）：左侧组织树（单选当前组织，子组织未配置时向上继承）+ 右侧已发布流程表格（关键字查询，行内「审批定义」入口）；**第二级 配置页**（`approval-def-config.js`，点「审批定义」经 `openNode` 打开的**独立门户页签**，`initialContext` 传 `orgId`/`defKey`，同组织×流程复用页签）——顶栏（返回列表｜组织机构 + 流程名称 + 版本徽标｜覆盖面/修改记录/删除｜悬空对账/保存）+ bpmn-js 只读画布（点击节点选中；**coverage overlays** 标注每节点生效来源；流程 XML 无 DI 图形段时**按流程结构自动分层布局注入 `BPMNDiagram`**，画布角标提示，不再降级清单）+ 右侧「基本属性 / 审批对象」面板（未显式配置的节点缺省勾选「继承上级」，上级链无配置时警示提交闸拦截）→ 保存（覆盖面 diff 确认）→ 修改记录（版本审计 + 回滚）。配置页保存/删除后广播 `cmx-approval-defs-changed`，列表页据此刷新「审批配置」列。
+
+## 4.14 存量迁移（旧 BPMN 剥离）
+
+- DDL（`cmx-container/docs/sql/v2/biz/migrations/`）：`20260907_001_流程审批定义抽离.up.sql`（审批定义双表）；`20260907_002_hi_task归档时机扩展与作废标记.up.sql`（`cmx_flow_hi_task.delegation_state` 列 + `cmx_flow_mi_scope.approval` 域级配置快照列）。
+- 旧 BPMN 的审批属性需**剥离**：`cmx-flowengine/scripts/strip_bpmn_approval.py` 可辅助剥离并输出审批定义注册清单，随后在工作台 / REST 按清单补配。
+- **不做存量数据自动转换**：原 BPMN 属性不走自动迁移——存量流程须按清单补配审批定义后才能过提交闸发起。
 
 ---
 

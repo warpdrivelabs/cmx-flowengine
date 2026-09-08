@@ -219,6 +219,74 @@ pub struct TaskCandidate {
     pub resolved_user_id: String,
 }
 
+/// 作废原因（P0：task.canceled 事件 payload.reason 与已办「已作废」细分推导）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TaskCanceledReason {
+    /// 会签/或签域收口（含或签首成收口作废其余、驳回一票否决连带）。
+    MiClose,
+    /// 减签（减某人连带其下游）。
+    RemoveSign,
+    /// MI 域内驳回一票否决：域内其余任务被驳回连带作废（驳回人本人除外）。
+    RejectVeto,
+    /// 管理动作（cancel_process 终止 / jump_to 跳转作废）。
+    Admin,
+    /// 发起人撤回。
+    Withdraw,
+    /// 流程设计态终止（TerminateEndEvent / 错误事件子流程中断 / 边界定时器中断宿主任务）。
+    Terminate,
+}
+
+impl TaskCanceledReason {
+    /// 稳定文本（事件 payload.reason）。
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            TaskCanceledReason::MiClose => "mi_close",
+            TaskCanceledReason::RemoveSign => "remove_sign",
+            TaskCanceledReason::RejectVeto => "reject_veto",
+            TaskCanceledReason::Admin => "admin",
+            TaskCanceledReason::Withdraw => "withdraw",
+            TaskCanceledReason::Terminate => "terminate",
+        }
+    }
+}
+
+/// 一条被作废的任务（随 ExecutionResult 透出，app 层据以发 task.canceled 事件）。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CanceledTask {
+    /// 被作废的任务 id。
+    pub task_id: String,
+    /// 作废原因。
+    pub reason: TaskCanceledReason,
+}
+
+/// 自动通过原因（P0 空策略/自审留痕，意见 JSON reason 字段）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AutoPassReason {
+    /// 发起人自审（self_approval=auto_pass 且解析恰为发起人一人，仅 Single 通道）。
+    SelfApproval,
+    /// 空审批人自动通过（empty_policy=auto_pass）。
+    EmptyAuto,
+}
+
+/// 一条自动通过的任务（P0：任务创建即办结，app 层据以合成 created+completed 事件并补写意见）。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AutoPassInfo {
+    /// 自动通过的任务 id（任务行 assignee='system' + completed=true，hi_task 归档有痕）。
+    pub task_id: String,
+    /// 对应节点 bpmn_id。
+    pub node_bpmn_id: String,
+    /// 任务名（节点名）。
+    pub name: Option<String>,
+    /// 自动通过原因。
+    pub reason: AutoPassReason,
+    /// 本应派给谁（解析结果；self_approval 场景即 [发起人]）。
+    pub resolved: Vec<String>,
+    /// 生效配置来自的组织（继承解析产物，留痕）。
+    pub resolved_from_org: Option<String>,
+}
+
 /// 抄送记录（M4.2）—— 把流程进展只读知会给一个用户。
 ///
 /// 抄送是流程的旁路投影：**不阻塞流程、不产生待办、不影响令牌推进**。每个被抄送人一条。
@@ -337,6 +405,12 @@ pub struct MiScope {
     /// 本域是否已收口（completionCondition 命中或自然全部完成）。收口后不再展开/等待。
     #[serde(default)]
     pub finished: bool,
+    /// 域创建时刻的审批配置快照（P0 审批定义域级固化）：序列化的
+    /// [`crate::approval::NodeApproval`]。串行懒展开从此取、**不回查配置**——同一会签域
+    /// 前后审批口径一致，中途配置变更/删除不影响在途域。None = 审批定义上线前的存量域
+    /// （无懒展开配置可用，展开时报错）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approval: Option<serde_json::Value>,
 }
 
 impl MiScope {
@@ -438,6 +512,16 @@ pub struct InstanceSnapshot {
     /// `save_snapshot` 后批量 `record_var_changes`。与 pending_activities 同构——段内暂存、落库后即弃。
     #[serde(skip)]
     pub pending_var_changes: Vec<VarChangeRecord>,
+    /// 本次推进段产生的「自动通过任务」清单（P0：auto_pass 留痕，含空策略与发起人自审）。
+    /// **不持久化**（serde skip）：run_to_wait 把自动通过的任务追加到此，`result_of` 透出到
+    /// `ExecutionResult.auto_passed`，app 层据此合成 created+completed 事件并补写意见。
+    #[serde(skip)]
+    pub pending_auto_pass: Vec<AutoPassInfo>,
+    /// 本次推进段产生的「作废任务」清单（P0：MI 收口/驳回否决/减签/终止/撤回统一 CANCELED 化）。
+    /// **不持久化**（serde skip）：`result_of` 透出到 `ExecutionResult.canceled_tasks`，
+    /// app 层据以逐条发 task.canceled 事件（payload.reason）。
+    #[serde(skip)]
+    pub pending_canceled: Vec<CanceledTask>,
 }
 
 impl InstanceSnapshot {

@@ -16,6 +16,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use cmx_flow_bpmn::compile;
+use cmx_flow_model::ApprovalResolver as _;
 use cmx_flow_engine::{AssigneeResolver, ResolveContext};
 use cmx_flow_model::decision::evaluate as eval_decision;
 use cmx_flow_model::{
@@ -131,7 +132,8 @@ pub async fn simulate_definition(Json(req): Json<SimulateReq>) -> Result<Json<Ap
         }
     }
 
-    // 4) 办理人解析器 + 上下文 + 变量。
+    // 4) 办理人解析器 + 上下文 + 变量。P0：办理人来自审批定义（继承解析），
+    //    模拟按（def × 节点 × 生效组织）解析（D1 链与运行时同源），再解析对象为用户。
     let resolver = PgIamAssigneeResolver::new(current_iam_db_id());
     let mut vars = Variables::from_json(req.variables.clone());
     if let Some(init) = req.initiator.as_deref()
@@ -144,22 +146,32 @@ pub async fn simulate_definition(Json(req): Json<SimulateReq>) -> Result<Json<Ap
         .clone()
         .or_else(|| vars.get("initiator").and_then(|v| v.as_str()).map(String::from));
     let ctx = ResolveContext {
-        initiator,
+        initiator: initiator.clone(),
         org_id: req.org_id.clone(),
     };
+    // 生效组织（D1：param → 发起人主属 → 默认组织；解析失败不带 org 走空解析告警）。
+    let org = rt
+        .approval_resolver
+        .effective_org(req.org_id.as_deref(), initiator.as_deref())
+        .await
+        .map(|(o, _)| o)
+        .unwrap_or_default();
 
     // 5) 遍历。
-    let trace = walk(&def, &mut vars, &decisions, &resolver, &ctx).await;
+    let trace = walk(&def, &mut vars, &decisions, &resolver, &ctx, &rt.approval_resolver, &org).await;
     Ok(Json(ApiResp::ok(trace)))
 }
 
 /// 工作队列遍历 IR，累积 trace（并行/包容 fork 探所有活分支；wait 态假设已触发继续）。
+#[allow(clippy::too_many_arguments)]
 async fn walk(
     def: &ProcessDefinition,
     vars: &mut Variables,
     decisions: &HashMap<String, DecisionTable>,
     resolver: &PgIamAssigneeResolver,
     ctx: &ResolveContext,
+    approval: &crate::approval::PgApprovalResolver,
+    org: &str,
 ) -> Value {
     let mut path: Vec<String> = Vec::new();
     let mut flows: Vec<String> = Vec::new();
@@ -215,18 +227,28 @@ async fn walk(
                 warnings.push(format!("事件网关 {}：真机为竞速等待，模拟展示所有分支", node.bpmn_id));
                 all_edges(node)
             }
-            NodeKind::UserTask(ut) => {
-                let assignees = if !ut.candidates.is_empty() {
-                    resolver.resolve_all_with(&ut.candidates, ctx).await.unwrap_or_default()
-                } else if let Some(a) = ut.assignee.clone().filter(|s| !s.is_empty()) {
-                    vec![a]
-                } else {
-                    Vec::new()
+            NodeKind::UserTask(_) => {
+                // P0：办理人来自审批定义（继承解析；missing = 提交闸会拦的缺失配置）。
+                let cfg = approval.resolve_node(&def.key, &node.bpmn_id, org).await.ok().flatten();
+                let assignees = match &cfg {
+                    Some(rc) => resolver.resolve_all_with(&rc.approval.objects, ctx).await.unwrap_or_default(),
+                    None => Vec::new(),
                 };
-                if assignees.is_empty() {
-                    warnings.push(format!("用户任务 {} 未解析到办理人", node.bpmn_id));
+                if cfg.is_none() {
+                    warnings.push(format!(
+                        "用户任务 {} 在组织 {} 无审批定义（真机提交闸将拒绝发起）",
+                        node.bpmn_id, org
+                    ));
+                } else if assignees.is_empty() {
+                    warnings.push(format!("用户任务 {} 审批对象解析为空（真机走 empty_policy）", node.bpmn_id));
                 }
-                user_tasks.push(json!({ "node": node.bpmn_id, "name": name, "assignees": assignees }));
+                user_tasks.push(json!({
+                    "node": node.bpmn_id,
+                    "name": name,
+                    "assignees": assignees,
+                    "resolvedFromOrg": cfg.as_ref().map(|rc| rc.resolved_from_org.clone()),
+                    "mode": cfg.as_ref().map(|rc| rc.approval.mode),
+                }));
                 all_edges(node)
             }
             NodeKind::ServiceTask(st) => {

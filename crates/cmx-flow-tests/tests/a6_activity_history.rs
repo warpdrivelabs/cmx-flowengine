@@ -20,7 +20,8 @@ fn t0() -> chrono::DateTime<chrono::Utc> {
 fn build(bpmn: &str) -> (Engine<InMemoryStore>, InMemoryStore, TestClock) {
     let store = InMemoryStore::new();
     let clock = TestClock::new(t0());
-    let engine = Engine::with_clock(store.clone(), Arc::new(clock.clone()));
+    let mut engine = Engine::with_clock(store.clone(), Arc::new(clock.clone()));
+    cmx_flow_tests::install_approval(&mut engine, &[("a6_linear", &[cmx_flow_tests::spec("approval", "user(user1)").mi("single", "", "", "")]), ("a6_parallel", &[cmx_flow_tests::spec("taskA", "user(ua)").mi("single", "", "", ""), cmx_flow_tests::spec("taskB", "user(ub)").mi("single", "", "", "")])]);
     let def = compile(bpmn).expect("应编译");
     engine.deploy(def).expect("部署");
     (engine, store, clock)
@@ -33,7 +34,7 @@ const LINEAR_BPMN: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
   <process id="a6_linear" isExecutable="true">
     <startEvent id="start"/>
     <sequenceFlow id="s0" sourceRef="start" targetRef="approval"/>
-    <userTask id="approval" name="审批" flowable:assignee="user1"/>
+    <userTask id="approval" name="审批"/>
     <sequenceFlow id="s1" sourceRef="approval" targetRef="end"/>
     <endEvent id="end"/>
   </process>
@@ -49,8 +50,8 @@ const PARALLEL_BPMN: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
     <parallelGateway id="fork"/>
     <sequenceFlow id="s1" sourceRef="fork" targetRef="taskA"/>
     <sequenceFlow id="s2" sourceRef="fork" targetRef="taskB"/>
-    <userTask id="taskA" name="会审" flowable:assignee="ua"/>
-    <userTask id="taskB" name="复核" flowable:assignee="ub"/>
+    <userTask id="taskA" name="会审"/>
+    <userTask id="taskB" name="复核"/>
     <sequenceFlow id="s3" sourceRef="taskA" targetRef="join"/>
     <sequenceFlow id="s4" sourceRef="taskB" targetRef="join"/>
     <parallelGateway id="join"/>

@@ -10,7 +10,7 @@
   <bpmn:process id="fin_review_branch" name="分公司财务复核" isExecutable="true">
     <bpmn:startEvent id="start" name="进入复核"/>
     <bpmn:sequenceFlow id="f0" sourceRef="start" targetRef="fin"/>
-    <bpmn:userTask id="fin" name="分公司财务经理单签" flowable:assignee="分公司财务经理"/>
+    <bpmn:userTask id="fin" name="分公司财务经理单签"/>
     <bpmn:sequenceFlow id="f1" sourceRef="fin" targetRef="done"/>
     <bpmn:endEvent id="done" name="复核完成"/>
   </bpmn:process>

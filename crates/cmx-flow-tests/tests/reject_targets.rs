@@ -17,9 +17,9 @@ const TWO_LEVEL: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
   <process id="two_level" name="两级审批" isExecutable="true">
     <startEvent id="start"/>
     <sequenceFlow id="s0" sourceRef="start" targetRef="mgr"/>
-    <userTask id="mgr" name="经理审批" flowable:assignee="经理"/>
+    <userTask id="mgr" name="经理审批"/>
     <sequenceFlow id="s1" sourceRef="mgr" targetRef="fin"/>
-    <userTask id="fin" name="财务审批" flowable:assignee="财务"/>
+    <userTask id="fin" name="财务审批"/>
     <sequenceFlow id="s2" sourceRef="fin" targetRef="done"/>
     <endEvent id="done"/>
   </process>
@@ -31,11 +31,11 @@ const THREE_LEVEL: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
   <process id="three_level" name="三级审批" isExecutable="true">
     <startEvent id="start"/>
     <sequenceFlow id="s0" sourceRef="start" targetRef="a"/>
-    <userTask id="a" name="初审" flowable:assignee="a"/>
+    <userTask id="a" name="初审"/>
     <sequenceFlow id="s1" sourceRef="a" targetRef="b"/>
-    <userTask id="b" name="复审" flowable:assignee="b"/>
+    <userTask id="b" name="复审"/>
     <sequenceFlow id="s2" sourceRef="b" targetRef="c"/>
-    <userTask id="c" name="终审" flowable:assignee="c"/>
+    <userTask id="c" name="终审"/>
     <sequenceFlow id="s3" sourceRef="c" targetRef="done"/>
     <endEvent id="done"/>
   </process>
@@ -48,11 +48,11 @@ const GATEWAY_MID: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
   <process id="gw_mid" name="含网关" isExecutable="true">
     <startEvent id="start"/>
     <sequenceFlow id="s0" sourceRef="start" targetRef="a"/>
-    <userTask id="a" name="申请" flowable:assignee="a"/>
+    <userTask id="a" name="申请"/>
     <sequenceFlow id="s1" sourceRef="a" targetRef="gw"/>
     <exclusiveGateway id="gw"/>
     <sequenceFlow id="s2" sourceRef="gw" targetRef="b"/>
-    <userTask id="b" name="审批" flowable:assignee="b"/>
+    <userTask id="b" name="审批"/>
     <sequenceFlow id="s3" sourceRef="b" targetRef="done"/>
     <endEvent id="done"/>
   </process>
@@ -65,9 +65,8 @@ const MI_FLOW: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
   <process id="mi_flow" name="会签" isExecutable="true">
     <startEvent id="start"/>
     <sequenceFlow id="s0" sourceRef="start" targetRef="sign"/>
-    <userTask id="sign" name="会签" flowable:assignee="${approver}">
-      <multiInstanceLoopCharacteristics isSequential="false"
-           flowable:collection="approvers" flowable:elementVariable="approver"/>
+    <userTask id="sign" name="会签">
+      
     </userTask>
     <sequenceFlow id="s1" sourceRef="sign" targetRef="done"/>
     <endEvent id="done"/>
@@ -76,7 +75,8 @@ const MI_FLOW: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 
 fn engine_with(xml: &str) -> (Engine<InMemoryStore>, InMemoryStore) {
     let store = InMemoryStore::new();
-    let engine = Engine::new(store.clone());
+    let mut engine = Engine::new(store.clone());
+    cmx_flow_tests::install_approval(&mut engine, &[("two_level", &[cmx_flow_tests::spec("mgr", "user(经理)").mi("single", "", "", ""), cmx_flow_tests::spec("fin", "user(财务)").mi("single", "", "", "")]), ("three_level", &[cmx_flow_tests::spec("a", "user(a)").mi("single", "", "", ""), cmx_flow_tests::spec("b", "user(b)").mi("single", "", "", ""), cmx_flow_tests::spec("c", "user(c)").mi("single", "", "", "")]), ("gw_mid", &[cmx_flow_tests::spec("a", "user(a)").mi("single", "", "", ""), cmx_flow_tests::spec("b", "user(b)").mi("single", "", "", "")]), ("mi_flow", &[cmx_flow_tests::spec("sign", "").mi("parallel", "approvers", "approver", "")])]);
     engine.deploy(compile(xml).expect("编译")).expect("部署");
     (engine, store)
 }

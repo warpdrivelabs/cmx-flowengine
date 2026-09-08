@@ -40,7 +40,7 @@ fn async_service_bpmn() -> String {
     <sequenceFlow id="s0" sourceRef="start" targetRef="svc"/>
     <serviceTask id="svc" name="异步服务" flowable:class="testDelegate" flowable:async="true"/>
     <sequenceFlow id="s1" sourceRef="svc" targetRef="approval"/>
-    <userTask id="approval" name="审批" flowable:assignee="user1"/>
+    <userTask id="approval" name="审批"/>
     <sequenceFlow id="s2" sourceRef="approval" targetRef="end"/>
     <endEvent id="end"/>
   </process>
@@ -56,7 +56,7 @@ fn sync_service_bpmn() -> String {
     <sequenceFlow id="s0" sourceRef="start" targetRef="svc"/>
     <serviceTask id="svc" name="同步服务" flowable:class="testDelegate"/>
     <sequenceFlow id="s1" sourceRef="svc" targetRef="approval"/>
-    <userTask id="approval" name="审批" flowable:assignee="user1"/>
+    <userTask id="approval" name="审批"/>
     <sequenceFlow id="s2" sourceRef="approval" targetRef="end"/>
     <endEvent id="end"/>
   </process>
@@ -67,6 +67,7 @@ fn sync_service_bpmn() -> String {
 async fn async_service_task_parks_as_waiting_async() {
     let def = compile(&async_service_bpmn()).expect("应编译");
     let mut engine = Engine::new(InMemoryStore::new());
+    cmx_flow_tests::install_approval(&mut engine, &[("async_svc", &[cmx_flow_tests::spec("approval", "user(user1)").mi("single", "", "", "")]), ("sync_svc", &[cmx_flow_tests::spec("approval", "user(user1)").mi("single", "", "", "")])]);
     engine.deploy(def).expect("部署应成功");
     engine.register_delegate("testDelegate", MarkDelegate);
 
@@ -101,6 +102,7 @@ async fn async_service_task_parks_as_waiting_async() {
 async fn async_job_complete_advances_token() {
     let def = compile(&async_service_bpmn()).expect("应编译");
     let mut engine = Engine::new(InMemoryStore::new());
+    cmx_flow_tests::install_approval(&mut engine, &[("async_svc", &[cmx_flow_tests::spec("approval", "user(user1)").mi("single", "", "", "")]), ("sync_svc", &[cmx_flow_tests::spec("approval", "user(user1)").mi("single", "", "", "")])]);
     engine.deploy(def).expect("部署应成功");
     engine.register_delegate("testDelegate", MarkDelegate);
 
@@ -136,6 +138,7 @@ async fn async_job_complete_advances_token() {
 async fn async_job_exhausts_retries_to_incident_then_recovers() {
     let def = compile(&async_service_bpmn()).expect("应编译");
     let mut engine = Engine::new(InMemoryStore::new());
+    cmx_flow_tests::install_approval(&mut engine, &[("async_svc", &[cmx_flow_tests::spec("approval", "user(user1)").mi("single", "", "", "")]), ("sync_svc", &[cmx_flow_tests::spec("approval", "user(user1)").mi("single", "", "", "")])]);
     engine.deploy(def).expect("部署应成功");
     engine.register_delegate("testDelegate", FailDelegate);
 
@@ -189,6 +192,7 @@ async fn async_job_exhausts_retries_to_incident_then_recovers() {
 async fn sync_service_task_unchanged() {
     let def = compile(&sync_service_bpmn()).expect("应编译");
     let mut engine = Engine::new(InMemoryStore::new());
+    cmx_flow_tests::install_approval(&mut engine, &[("async_svc", &[cmx_flow_tests::spec("approval", "user(user1)").mi("single", "", "", "")]), ("sync_svc", &[cmx_flow_tests::spec("approval", "user(user1)").mi("single", "", "", "")])]);
     engine.deploy(def).expect("部署应成功");
     engine.register_delegate("testDelegate", MarkDelegate);
 

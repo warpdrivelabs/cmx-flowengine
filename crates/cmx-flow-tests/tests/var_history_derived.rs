@@ -173,7 +173,7 @@ const RULE_FLOW: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
     <sequenceFlow id="s0" sourceRef="start" targetRef="rule"/>
     <businessRuleTask id="rule" name="定审批级别" flowable:decisionRef="approval_matrix"/>
     <sequenceFlow id="s1" sourceRef="rule" targetRef="high"/>
-    <userTask id="high" name="审批" flowable:assignee="board"/>
+    <userTask id="high" name="审批"/>
     <sequenceFlow id="h1" sourceRef="high" targetRef="done"/>
     <endEvent id="done"/>
   </process>
@@ -200,7 +200,8 @@ fn approval_matrix() -> DecisionTable {
 #[tokio::test]
 async fn decision_output_captured_as_derived_var_change() {
     let store = CapturingStore::new();
-    let engine = Engine::new(store.clone());
+    let mut engine = Engine::new(store.clone());
+    cmx_flow_tests::install_approval(&mut engine, &[("rule_flow", &[cmx_flow_tests::spec("high", "user(board)").mi("single", "", "", "")])]);
     engine.deploy(compile(RULE_FLOW).unwrap()).unwrap();
     engine.register_decision(approval_matrix());
 
@@ -227,7 +228,8 @@ async fn decision_unchanged_value_produces_no_noise() {
     // amount 已是 500000 且流程再无写入；approvalLevel 首次写入必记，但重复求值同值不应重复记。
     // 这里用单节点流程验证「只记真实变化」：approvalLevel 由无到 3 记一条，仅此一条 decision 记录。
     let store = CapturingStore::new();
-    let engine = Engine::new(store.clone());
+    let mut engine = Engine::new(store.clone());
+    cmx_flow_tests::install_approval(&mut engine, &[("rule_flow", &[cmx_flow_tests::spec("high", "user(board)").mi("single", "", "", "")])]);
     engine.deploy(compile(RULE_FLOW).unwrap()).unwrap();
     engine.register_decision(approval_matrix());
     let mut vars = Variables::new();
@@ -276,7 +278,8 @@ const CHILD_FLOW: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 #[tokio::test]
 async fn subflow_backfill_captured_as_derived_var_change() {
     let store = CapturingStore::new();
-    let engine = Engine::new(store.clone());
+    let mut engine = Engine::new(store.clone());
+    cmx_flow_tests::install_approval(&mut engine, &[("rule_flow", &[cmx_flow_tests::spec("high", "user(board)").mi("single", "", "", "")])]);
     engine.deploy(compile(PARENT_FLOW).unwrap()).unwrap();
     engine.deploy(compile(CHILD_FLOW).unwrap()).unwrap();
 

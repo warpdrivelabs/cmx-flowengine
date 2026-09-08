@@ -212,7 +212,17 @@ impl PgRuntimeStore {
             ops.push(mapping::insert_delegation(d));
         }
 
-        // 实例进入终态时，同事务归档到历史表（RU/HI 分离）。幂等 upsert，重复保存无害。
+        // P0/D8 归档时机扩展：**每次保存归档已完成任务行**（幂等 upsert，键 = 任务 id）。
+        // 或签收口 / 减签 / 驳回否决作废、以及真实办结，都发生在实例在途期间——唯此已办列表
+        // 才能看到（含 CANCELED「已作废」行）。重复归档无害：DO UPDATE 仅刷新
+        // completed_at/duration_ms/delegation_state，archived_at 保留首写。
+        if snapshot.tasks.iter().any(|t| t.completed) {
+            let archived_at = chrono::Utc::now();
+            for task in snapshot.tasks.iter().filter(|t| t.completed) {
+                ops.push(mapping::upsert_hi_task(task, archived_at));
+            }
+        }
+        // 实例进入终态时，同事务归档实例行到历史表（RU/HI 分离）。幂等 upsert，重复保存无害。
         if snapshot.instance.state.is_terminal() {
             let archived_at = chrono::Utc::now();
             let archived_version = if is_create {
@@ -225,9 +235,6 @@ impl PgRuntimeStore {
                 archived_at,
                 archived_version,
             ));
-            for task in snapshot.tasks.iter().filter(|t| t.completed) {
-                ops.push(mapping::upsert_hi_task(task, archived_at));
-            }
         }
         (cas_ops, ops)
     }
@@ -374,6 +381,8 @@ impl RuntimeStore for PgRuntimeStore {
             pending_subs: Vec::new(),
             pending_activities: Vec::new(),
             pending_var_changes: Vec::new(),
+            pending_auto_pass: Vec::new(),
+            pending_canceled: Vec::new(),
         })
     }
 

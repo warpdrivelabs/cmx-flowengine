@@ -10,9 +10,9 @@ const FLOW: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
   <process id="a7_flow" name="A7" isExecutable="true">
     <startEvent id="start"/>
     <sequenceFlow id="s0" sourceRef="start" targetRef="mgr"/>
-    <userTask id="mgr" name="经理" flowable:assignee="m"/>
+    <userTask id="mgr" name="经理"/>
     <sequenceFlow id="s1" sourceRef="mgr" targetRef="fin"/>
-    <userTask id="fin" name="财务" flowable:assignee="f"/>
+    <userTask id="fin" name="财务"/>
     <sequenceFlow id="s2" sourceRef="fin" targetRef="done"/>
     <endEvent id="done"/>
   </process>
@@ -20,7 +20,8 @@ const FLOW: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 
 fn engine_with() -> (Engine<InMemoryStore>, InMemoryStore) {
     let store = InMemoryStore::new();
-    let engine = Engine::new(store.clone());
+    let mut engine = Engine::new(store.clone());
+    cmx_flow_tests::install_approval(&mut engine, &[("a7_flow", &[cmx_flow_tests::spec("mgr", "user(m)").mi("single", "", "", ""), cmx_flow_tests::spec("fin", "user(f)").mi("single", "", "", "")])]);
     engine.deploy(compile(FLOW).expect("编译")).expect("部署");
     (engine, store)
 }

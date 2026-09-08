@@ -52,6 +52,7 @@
 | 未找到 NotFound | 404 | 4 | 资源不存在 |
 | 内部错误 Internal | 500 | 5 | 服务器内部 |
 | 未认证 | 401 | 401 | 鉴权失败（`{"code":401,"msg":...}`） |
+| 提交闸未过 `ApprovalGateMissing` | 400 | 400 | 发起时审批定义逐节点解析缺配（msg 一次列全缺失节点，见 §6.8） |
 
 > ⚠ **软失败仍是 HTTP 200 code:0**：BPMN 校验、条件语法校验等把结果放在 `data.valid` 里（`{valid:false, error}`），不走错误信封。集成时判 `data.valid` 而非 HTTP 状态。
 
@@ -74,7 +75,7 @@
 
 `/`（大盘 HTML）、`/api/flow/v1/docs`（Swagger UI）、`/api/flow/v1/openapi.json`、前端页面路由、`/_mon*`（技术监控）。**无 `/health` 端点**——健康探测用 `POST /api/flow/v1/definitions/list`。
 
-## 6.5 全量路由表（111 条业务端点 + 例外）
+## 6.5 全量路由表（126 条业务端点 + 例外）
 
 METHOD | PATH（相对前缀，前缀 = `/api/flow/v1` 或 `/api/flow`）| 说明
 
@@ -94,6 +95,21 @@ METHOD | PATH（相对前缀，前缀 = `/api/flow/v1` 或 `/api/flow`）| 说�
 | POST | `/definitions/versions/list` | `{key}` | 列版本 |
 | POST | `/definitions/versions/activate` | `{key, version}` | 激活版本 |
 | POST | `/definitions/versions/delete` | `{key, version}` | 删版本（R4.1 起在跑实例引用该版本即拒 `DEF_VERSION_REFERENCED`） |
+
+### 审批定义（10，P0）
+
+| M | PATH | body | 说明 |
+|---|------|------|------|
+| POST | `/approval-defs/orgs` | — | 组织扁平行（组树用） |
+| POST | `/approval-defs/flows` | `{keyword?}` | 已发布流程清单（含审批节点 + 任一组织已配徽标 `anyOrgConfigured`） |
+| POST | `/approval-defs/detail` | `{defKey, orgId, version?}` | 取 (defKey, orgId) 激活（或指定历史）版本内容 |
+| POST | `/approval-defs/coverage` | `{defKey, orgId}` | 继承解析预览：每节点生效配置来自哪个组织 |
+| POST | `/approval-defs/startable` | `{defKey, orgId?}` | 发起预检（双口径：带 orgId 逐节点 / 不带任一组织 EXISTS） |
+| POST | `/approval-defs/save` | `{defKey, orgId, content:{nodes}, note?}` | 保存（整体新版本+激活；服务端身份审计） |
+| POST | `/approval-defs/versions/list` | `{defKey, orgId}` | 修改记录（版本列表即审计视图） |
+| POST | `/approval-defs/versions/activate` | `{defKey, orgId, version}` | 激活历史版本（回滚） |
+| POST | `/approval-defs/delete` | `{defKey, orgId}` | 删除该组织对该流程的审批定义 |
+| POST | `/approval-defs/dangling` | — | 悬空对账（组织树已删除但配置残留） |
 
 ### 实例（22）
 
@@ -122,7 +138,7 @@ METHOD | PATH（相对前缀，前缀 = `/api/flow/v1` 或 `/api/flow`）| 说�
 | POST | `/admin/var-history/sweep` | `{days?}` | 变量历史 TTL 归档 |
 | POST | `/timers/trigger` | — | 手动触发到期定时器 |
 
-### 任务与待办（17）
+### 任务与待办（18）
 
 | M | PATH | body | 说明 |
 |---|------|------|------|
@@ -138,6 +154,7 @@ METHOD | PATH（相对前缀，前缀 = `/api/flow/v1` 或 `/api/flow`）| 说�
 | POST | `/tasks/transfer` | `{taskId, instanceId, fromUser, toUser, reason?}` | 转办 |
 | POST | `/tasks/delegate` | `{taskId, instanceId, fromUser, toUser, reason?}` | 委派 |
 | POST | `/tasks/addsign` | `{taskId, instanceId, fromUser, toUser, before?, reason?}` | 加签 |
+| POST | `/tasks/removesign` | `{taskId, instanceId, fromUser, toUser, reason}` | 减签（P0：减某人+连带其下游；**reason 必填**） |
 | POST | `/tasks/urge` | `{taskId, instanceId, fromUser?, message?}` | 催办 |
 | POST | `/messages/correlate` | `{messageName, instanceId?, correlationKey?, variables?}` | 相关消息（唤醒等待令牌） |
 | POST | `/cc` | `{user, unread?}` | 抄送我的（旧） |
@@ -279,6 +296,8 @@ METHOD | PATH（相对前缀，前缀 = `/api/flow/v1` 或 `/api/flow`）| 说�
 }
 ```
 
+> P0 统一作废口径：作废任务**保留行**——`completed:true` + `delegationState:"CANCELED"`（细分原因看 `task.canceled` 事件与 `delegations` 台账，见 [07 §7.13](07-task-operations.md)）。
+
 ### `summary_view`（列表用）
 
 ```json
@@ -337,6 +356,34 @@ body `{key, version?}`（`version` 缺省看草稿）。`data`：`{key,name,doma
 
 `data`：`{definitions:[{key,name,startFormKey}]}`。
 
+### `POST /approval-defs/*` — 审批定义（P0：组织 × 流程维度，10 端点）
+
+审批配置从 BPMN 节点抽离后的配置面。模型 / NodeApproval 结构 / 继承与运行语义见 [04 §4.10–4.14](04-organization-and-identity.md)；前端入口「流程管理 → 审批定义」两级页面（列表页 →「审批定义」独立配置页签，见 [04 §4.13](04-organization-and-identity.md)）。全部 POST + JSON body，鉴权与其他端点一致。
+
+| 端点 | 请求 body | 响应 data |
+|------|-----------|-----------|
+| `/approval-defs/orgs` | — | `{orgs:[{id,code,name,parentId,path}]}`（组织扁平行，组树用） |
+| `/approval-defs/flows` | `{keyword?, groupId?, ungrouped?, page?, pageSize?}` | `{flows:[{key,name,state,version,groupId,groupName,approvalNodes:[{id,name}],anyOrgConfigured}], total, page, pageSize}`（**后端分页**；定义库全量口径对齐 `definitions/query`；`groupId` 按流程分组过滤、`ungrouped=true` 仅未分组；默认 page=1/pageSize=10） |
+| `/approval-defs/detail` | `{defKey, orgId, version?}` | `{defKey,orgId,activeVersion,nodes:{bpmnId:NodeApproval},nodeNames:{id:name}}`；**无配置返回空文档**（全节点缺省继承） |
+| `/approval-defs/coverage` | `{defKey, orgId}` | `{nodes:[{nodeBpmnId,nodeName,resolved,resolvedFromOrg,mode}]}`（继承解析预览） |
+| `/approval-defs/startable` | `{defKey, orgId?}` | 双口径：带 `orgId` → `{nodes:[{nodeBpmnId,ok}]}`（逐节点校验）；不带 → `{anyOrgConfigured}`（EXISTS） |
+| `/approval-defs/save` | `{defKey, orgId, content:{nodes}, note?}` | `{version}`（**整体新版本+激活**；`updated_by`/`activated_by` 服务端身份审计） |
+| `/approval-defs/versions/list` | `{defKey, orgId}` | `{versions:[{version,note,activatedAt,activatedBy}]}`（修改记录 = 审计视图） |
+| `/approval-defs/versions/activate` | `{defKey, orgId, version}` | `{activeVersion}`（激活历史版本 = 回滚） |
+| `/approval-defs/delete` | `{defKey, orgId}` | 删除该组织该流程全部版本 |
+| `/approval-defs/dangling` | — | `{dangling:[{defKey,orgId,activeVersion,updatedAt,updatedBy}]}`（组织已删的悬空配置对账） |
+
+保存示例：
+
+```bash
+curl -X POST http://127.0.0.1:8091/api/flow/v1/approval-defs/save \
+  -H 'Content-Type: application/json' \
+  -d '{"defKey":"leave_request","orgId":"fin","note":"初版",
+       "content":{"nodes":{"review":{"inherit":false,"mode":"SINGLE",
+         "objects":[{"kind":"POSITION","value":"df_mgr"}]}}}}'
+# → {code:0, data:{version:1}}
+```
+
 ## 6.8 逐端点：实例
 
 ### `POST /instances/start` — 发起
@@ -345,7 +392,7 @@ body `{key, version?}`（`version` 缺省看草稿）。`data`：`{key,name,doma
 {
   "definitionKey": "credit_approval",   // 必传（缺省回落已废除，空值 400）
   "businessKey": "CR-2026-001",         // 只认显式入参（CR-{applicant} 兜底已随 014 垫片下线）
-  "orgId": "df_root",                    // 子流程路由/关系型候选人上下文
+  "orgId": "df_root",                    // 子流程路由/关系型候选人上下文/审批定义生效组织（建议显式携带；系统键发起必须显式携带）
   "variables": { "applicant":"张三", "amount":80000, "initiator":"u_zhang" },
   "bizLink": { "bizTable":"t_loan", "bizId":"L-001", "bizKey":"CR-001", "role":"main" }
 }
@@ -353,6 +400,15 @@ body `{key, version?}`（`version` 缺省看草稿）。`data`：`{key,name,doma
 
 → `instance_view`。`bizLink` 用于绑定业务单据（见 [08](08-external-integration.md)）；绑定失败会回滚（取消）实例。
 业务变量一律走 `variables`（顶层 `applicant/amount/approvers` 扁平字段垫片已于 2026-09-03 下线——仓内零调用方）。
+
+> **P0 审批定义抽离后的发起语义**（模型见 [04 §4.12](04-organization-and-identity.md)）：
+> - **生效组织回退链（D1）**：发起参数 `orgId` → 发起人主属组织，两级回退；闸通过后回写
+>   `instance.org_id` 并留痕 `__orgSource`（`param`/`primary`）。**两者皆缺（或解析不到）→ 发起被拒（400）**
+>   ——M2M 系统键发起（无用户身份）**必须显式 `orgId`**。
+> - **提交闸**：发起时对该流程全部 userTask 节点逐个解析审批定义，缺一即 **HTTP 400
+>   `ApprovalGateMissing`**，msg 一次列全缺失节点（`组织「…」尚未配置流程「…」以下节点的审批定义：bpmn_id(节点名)、…`）；
+>   `callActivity` 子流程在子闸失败时转 Incident（见 [09](09-operations-and-admin.md)）。发起前可用
+>   `POST /approval-defs/startable` 预检。
 
 ### `POST /instances/query` — 实例清单分页
 
@@ -411,6 +467,14 @@ body `{definitionKey?, state?, initiator?, keyword?, page?, pageSize?}` → `{ro
 ```
 
 `before` 缺省 true（向前加签）。
+
+### `POST /tasks/removesign` — 减签（P0）
+
+```jsonc
+{ "taskId":"…", "instanceId":"…", "fromUser":"张三", "toUser":"王五", "reason":"王五休假" }
+```
+
+**`reason` 必填**。语义：减 `toUser` + **连带其下游加签链**（被减任务按统一作废口径保留行，逐条 `task.canceled[remove_sign]`）；被挂起的父任务自动恢复。详见 [07 §7.6b](07-task-operations.md)。
 
 ### `POST /tasks/urge` — 催办
 
@@ -515,7 +579,7 @@ body `{dim, key?, limit?}`。`dim` 白名单：`instanceState | definition | ins
 - Swagger UI：`GET /api/flow/v1/docs`（免认证）。
 - 规范 JSON：`GET /api/flow/v1/openapi.json`（免认证）。
 
-OpenAPI 由 `route_defs` 路由表**单一真源派生，全量覆盖 118 条端点**（含 v1 专属）——每条带 method / tag / 摘要 / body 字段提示。新增路由漏登文档会被 `api_contract::openapi_covers_all_routes` 单测拦截。
+OpenAPI 由 `route_defs` 路由表**单一真源派生，全量覆盖 129 条端点**（含 v1 专属）——每条带 method / tag / 摘要 / body 字段提示。新增路由漏登文档会被 `api_contract::openapi_covers_all_routes` 单测拦截。
 
 ## 6.16 curl 端到端最小闭环
 

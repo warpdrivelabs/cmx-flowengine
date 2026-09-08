@@ -29,7 +29,8 @@ async function confirmBox (message, confirmText = '确认') {
     : window.confirm(message)
 }
 
-// 事件类型全集（与后端 event_admin::EVENT_TYPES 同源维护）。
+// 事件类型全集（与后端 event_admin::EVENT_TYPES 同源维护；P0 白名单已扩
+// task.assigned / task.canceled 两值——后端 event_admin.rs 白名单确实已有，前端同步跟进，共 8 种）。
 const EVENT_TYPES = [
   { key: 'instance.started', label: '实例发起' },
   { key: 'instance.completed', label: '实例办结' },
@@ -37,6 +38,10 @@ const EVENT_TYPES = [
   { key: 'task.created', label: '待办产生' },
   { key: 'task.completed', label: '任务办结' },
   { key: 'task.reassigned', label: '任务转办' },
+  // P0 任务监听器最小面（后端 §2.8）：assigned = 任务落定办理人即发（认领/转办/委派/加签）；
+  // canceled = 任务被作废（减签/会签收口/驳回否决/管理作废等，原因带 mi_close/remove_sign/... 标签）。
+  { key: 'task.assigned', label: '任务签收' },
+  { key: 'task.canceled', label: '任务作废' },
 ]
 
 const _hostState = new WeakMap()
@@ -325,7 +330,7 @@ function openEditDialog (host, st, sub) {
       <span><ui5-button design="Transparent" icon="play" id="esPreview">预览命中定义</ui5-button>
       <ui5-button design="Transparent" icon="add" id="esAddRule">添加规则</ui5-button></span></div>
     <div id="esRules" style="display:flex;flex-direction:column;gap:8px;"></div>
-    <div class="hint">事件类型空 = 全部六种；分组空 = 不限分组；key 模式空 = 不限（仅支持 * 通配，如 mdm_* / *_审批）；三维全空 = 匹配全部（网关形态）。</div>
+    <div class="hint">事件类型空 = 全部八种；分组空 = 不限分组；key 模式空 = 不限（仅支持 * 通配，如 mdm_* / *_审批）；三维全空 = 匹配全部（网关形态）。</div>
   </div>
   <div class="dlg-foot">
     <ui5-button design="Transparent" id="esCancel">取消</ui5-button>

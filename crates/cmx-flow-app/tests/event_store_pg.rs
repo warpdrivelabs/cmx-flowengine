@@ -154,7 +154,7 @@ async fn uk_dedup_and_claim_chain() {
 
     // 同一确定性 event_id 重复写入（rebuild 重复点击形态）：uk 幂等，第二次被吞。
     let row = delivery(sub, "it-dedup", "rb-1-i1-cmp", "i-1");
-    let n1 = event_store::insert_deliveries(&db, &[row.clone()]).await.unwrap();
+    let n1 = event_store::insert_deliveries(&db, std::slice::from_ref(&row)).await.unwrap();
     let n2 = event_store::insert_deliveries(&db, &[row]).await.unwrap();
     assert_eq!((n1, n2), (1, 0), "同事件确定性 id 重复写入应被 uk 吞");
 

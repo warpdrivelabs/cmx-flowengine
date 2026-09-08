@@ -27,7 +27,7 @@ const MAIN_BPMN: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
       </extensionElements>
     </callActivity>
     <sequenceFlow id="s1" sourceRef="call" targetRef="cashier"/>
-    <userTask id="cashier" name="出纳" flowable:assignee="出纳"/>
+    <userTask id="cashier" name="出纳"/>
     <sequenceFlow id="s2" sourceRef="cashier" targetRef="done"/>
     <endEvent id="done"/>
   </process>
@@ -39,7 +39,7 @@ const SUB_BPMN: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
   <process id="pg_sub" name="PG子流程" isExecutable="true">
     <startEvent id="start"/>
     <sequenceFlow id="s0" sourceRef="start" targetRef="review"/>
-    <userTask id="review" name="复核" flowable:assignee="财务"/>
+    <userTask id="review" name="复核"/>
     <sequenceFlow id="s1" sourceRef="review" targetRef="done"/>
     <endEvent id="done"/>
   </process>
@@ -99,7 +99,8 @@ async fn pg_subflow_persists_and_recovers() {
 
     // —— 进程 1：起主流程 → 子实例落库，然后「退出」 —— //
     let (main_id, sub_id, review_task) = {
-        let e1 = Engine::new(store.clone());
+        let mut e1 = Engine::new(store.clone());
+        cmx_flow_tests::install_approval(&mut e1, &[("pg_main", &[cmx_flow_tests::spec("cashier", "user(出纳)").mi("single", "", "", "")]), ("pg_sub", &[cmx_flow_tests::spec("review", "user(财务)").mi("single", "", "", "")])]);
         e1.deploy(main_def.clone()).unwrap();
         e1.deploy(sub_def.clone()).unwrap();
         let mut vars = Variables::new();
@@ -147,7 +148,8 @@ async fn pg_subflow_persists_and_recovers() {
     };
 
     // —— 进程 2（全新 Engine，模拟重启）：从库办结子任务 → 唤醒主流程 —— //
-    let e2 = Engine::new(store.clone());
+    let mut e2 = Engine::new(store.clone());
+    cmx_flow_tests::install_approval(&mut e2, &[("pg_main", &[cmx_flow_tests::spec("cashier", "user(出纳)").mi("single", "", "", "")]), ("pg_sub", &[cmx_flow_tests::spec("review", "user(财务)").mi("single", "", "", "")])]);
     e2.deploy(main_def).unwrap();
     e2.deploy(sub_def).unwrap();
 

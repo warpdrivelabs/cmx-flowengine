@@ -18,7 +18,7 @@ const MAIN_BPMN: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
   <process id="expense_main" name="报销主流程" isExecutable="true">
     <startEvent id="start"/>
     <sequenceFlow id="s0" sourceRef="start" targetRef="mgr"/>
-    <userTask id="mgr" name="部门经理审批" flowable:assignee="经理"/>
+    <userTask id="mgr" name="部门经理审批"/>
     <sequenceFlow id="s1" sourceRef="mgr" targetRef="call_fin"/>
     <callActivity id="call_fin" name="财务复核" calledElement="fin_review">
       <extensionElements>
@@ -27,7 +27,7 @@ const MAIN_BPMN: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
       </extensionElements>
     </callActivity>
     <sequenceFlow id="s2" sourceRef="call_fin" targetRef="cashier"/>
-    <userTask id="cashier" name="出纳打款" flowable:assignee="出纳"/>
+    <userTask id="cashier" name="出纳打款"/>
     <sequenceFlow id="s3" sourceRef="cashier" targetRef="done"/>
     <endEvent id="done"/>
   </process>
@@ -40,7 +40,7 @@ const SUB_BPMN: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
   <process id="fin_review" name="财务复核子流程" isExecutable="true">
     <startEvent id="start"/>
     <sequenceFlow id="s0" sourceRef="start" targetRef="review"/>
-    <userTask id="review" name="财务复核" flowable:assignee="财务"/>
+    <userTask id="review" name="财务复核"/>
     <sequenceFlow id="s1" sourceRef="review" targetRef="done"/>
     <endEvent id="done"/>
   </process>
@@ -58,7 +58,8 @@ const SUB_INSTANT_BPMN: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 
 fn engine_with(main: &str, sub: &str) -> (Engine<InMemoryStore>, InMemoryStore) {
     let store = InMemoryStore::new();
-    let engine = Engine::new(store.clone());
+    let mut engine = Engine::new(store.clone());
+    cmx_flow_tests::install_approval(&mut engine, &[("expense_main", &[cmx_flow_tests::spec("mgr", "user(经理)").mi("single", "", "", ""), cmx_flow_tests::spec("cashier", "user(出纳)").mi("single", "", "", "")]), ("fin_review", &[cmx_flow_tests::spec("review", "user(财务)").mi("single", "", "", "")]), ("cs_sub", &[cmx_flow_tests::spec("sign", "").mi("parallel", "approvers", "approver", "")]), ("l3", &[cmx_flow_tests::spec("t", "user(u)").mi("single", "", "", "")])]);
     engine
         .deploy(compile(main).expect("主流程编译"))
         .expect("部署主流程");
@@ -200,9 +201,8 @@ async fn subflow_with_countersign() {
                  xmlns:flowable="http://flowable.org/bpmn">
       <process id="cs_sub" isExecutable="true">
         <startEvent id="s"/><sequenceFlow id="f0" sourceRef="s" targetRef="sign"/>
-        <userTask id="sign" name="会签" flowable:assignee="${approver}">
-          <multiInstanceLoopCharacteristics isSequential="false"
-               flowable:collection="approvers" flowable:elementVariable="approver"/>
+        <userTask id="sign" name="会签">
+          
         </userTask>
         <sequenceFlow id="f1" sourceRef="sign" targetRef="e"/>
         <endEvent id="e"/>
@@ -259,11 +259,12 @@ async fn nested_subflows() {
                  xmlns:flowable="http://flowable.org/bpmn">
       <process id="l3" isExecutable="true">
         <startEvent id="s"/><sequenceFlow id="f0" sourceRef="s" targetRef="t"/>
-        <userTask id="t" name="孙审批" flowable:assignee="u"/>
+        <userTask id="t" name="孙审批"/>
         <sequenceFlow id="f1" sourceRef="t" targetRef="e"/><endEvent id="e"/>
       </process></definitions>"#;
     let store = InMemoryStore::new();
-    let engine = Engine::new(store.clone());
+    let mut engine = Engine::new(store.clone());
+    cmx_flow_tests::install_approval(&mut engine, &[("expense_main", &[cmx_flow_tests::spec("mgr", "user(经理)").mi("single", "", "", ""), cmx_flow_tests::spec("cashier", "user(出纳)").mi("single", "", "", "")]), ("fin_review", &[cmx_flow_tests::spec("review", "user(财务)").mi("single", "", "", "")]), ("cs_sub", &[cmx_flow_tests::spec("sign", "").mi("parallel", "approvers", "approver", "")]), ("l3", &[cmx_flow_tests::spec("t", "user(u)").mi("single", "", "", "")])]);
     for xml in [L1, L2, L3] {
         engine.deploy(compile(xml).unwrap()).unwrap();
     }

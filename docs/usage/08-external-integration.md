@@ -51,6 +51,8 @@ claim 宽容解析：`sub`→用户、租户 claim→租户（缺省 `default`�
 
 > 委托令牌**无论 `FLOW_AUTH_MODE` 都验签**（它是唯一的端用户凭证）；验签失败或缺失 → **降级为纯服务调用（不 401）**，因为服务身份已由 API Key 证明。**租户优先取委托 claim**（一个服务 key 可服务多租户）。
 
+> **P0 审批定义抽离后的集成建议**：M2M 系统发起流程时，引擎按「发起参数 `orgId` → 发起人主属组织」两级回退解析生效组织（见 [04 §4.12](04-organization-and-identity.md)）——建议携带 `X-Delegated-User-Token`（HS256 JWT，claims `sub`=user_id / `username` / `roles`，机制现成）让引擎拿到真实用户身份以解析其主属组织；**纯系统键发起（无用户身份）必须显式指定 `orgId`**，否则提交闸 400（见 [06 §6.8](06-rest-api-reference.md)）。
+
 ### 401 体
 
 ```json
@@ -231,7 +233,9 @@ curl -X POST http://<flow-host>:8091/api/flow/v1/event-subscribers/save \
 
 ### 事件类型
 
-`instance.started`、`instance.completed`、`instance.terminated`、`task.created`、`task.completed`、`task.reassigned`。
+`instance.started`、`instance.completed`、`instance.terminated`、`task.created`、`task.completed`、`task.reassigned`、`task.assigned`（P0：任务分派——claim/transfer/delegate/addsign/removesign 办理人落定即发）、`task.canceled`（P0：任务作废，`reason` 标记来源：`mi_close` 或签收口 / `remove_sign` 减签连带 / `reject_veto` 驳回否决 / `admin` 管理员干预 / `withdraw` 撤回 / `terminate` 终止）。
+
+事件订阅白名单已同步扩展（订阅者 rules 的 `eventTypes` 可选值）。P0 起「任务创建/分派后自动做某事」类需求 = **事件订阅配方**（订阅即监听，不做 delegate 钩子）：订阅 `task.created` / `task.assigned` 触发后续动作即可。
 
 ### 请求
 
@@ -255,7 +259,8 @@ x-cmx-flow-signature: sha256=<hex(HMAC-SHA256(body, key))>  # 对 body 原始字
   "businessKey": "…",
   "taskId": "…",         // task.* 事件才有
   "nodeBpmnId": "…",     // task.* 事件才有
-  "assignee": "…",       // task.created / task.reassigned 才有
+  "assignee": "…",       // task.created / task.assigned / task.reassigned 才有
+  "reason": "…",         // 仅 task.canceled：mi_close|remove_sign|reject_veto|admin|withdraw|terminate
   "tenant": "default",
   "occurredAt": "2026-…T…Z"
 }

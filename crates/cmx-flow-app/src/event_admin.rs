@@ -294,6 +294,10 @@ const EVENT_TYPES: &[&str] = &[
     "task.created",
     "task.completed",
     "task.reassigned",
+    // P0 任务监听器最小面（§2.8）：白名单同步扩展——不扩则新事件无法被任何订阅者选用。
+    // 与前端 event-subscription-manager.js 的 EVENT_TYPES 同源维护。
+    "task.assigned",
+    "task.canceled",
 ];
 
 fn validate_event_types(types: &[String]) -> Result<()> {
@@ -878,6 +882,7 @@ pub async fn rebuild_subscriber(
             assignee: None,
             tenant: Some(tenant.clone()),
             system_id: None,
+            reason: None,
             occurred_at: ended_at,
         };
         let iid = get_s("id").unwrap_or_default();
@@ -1314,7 +1319,7 @@ mod tests {
         assert!(validate_rules(&[mk("a", vec![])], &groups, true).is_ok());
         let bad_group = SubRule { group_ids: vec![999], ..mk("a", vec![]) };
         // 严格模式拒未知分组；宽容模式（preview）放行。
-        assert!(validate_rules(&[bad_group.clone()], &groups, true).is_err());
+        assert!(validate_rules(std::slice::from_ref(&bad_group), &groups, true).is_err());
         assert!(validate_rules(&[bad_group], &groups, false).is_ok());
         let empty_pat = mk("a", vec!["  "]);
         assert!(validate_rules(&[empty_pat], &groups, true).is_err());

@@ -1,23 +1,29 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!--
-  MDM 主数据变更审批流程（M7 首版）。
+  MDM 主数据变更审批流程（M7 首版；P0 审批定义抽离改造版）。
 
   结构（V4 方案 D3，四眼原则的结构保证）：
-    start → apply（发起人确认，直派 initiator）→ review（审批，mdm_approver 候选池）
+    start → apply（发起人确认）→ review（审批）
           → 网关（lastDecision）→ 驳回 end / 通过 end
 
-  ★ 两个不可退化的属性（deploy-mdm-flow.sh 的 validate 步骤有断言）：
+  ★ 节点零审批属性（P0 新契约）：BPMN 不再携带任何审批属性（候选人/办理人/表单），
+    审批对象改由「审批定义」按（流程 × 组织）维度配置——部署脚本 deploy-mdm-flow.sh
+    步骤 5 会写入两个节点的审批定义（apply=[发起人] 真审批；review=[mdm_approver 角色]），
+    也可在门户「流程管理 → 审批定义」工作台按组织调整。
+
+  ★ 不可退化的属性（deploy-mdm-flow.sh 的 validate/断言步骤把关）：
     - process 级 cmx:withdrawPolicy="lenient"：默认 strict 下「任何环节已办结即拒取回」，
       而 MDM submit 会代确认 apply 节点（置 completed）——不声明 lenient 则「取回落 apply
       重确认」恒被拒，四眼的 withdraw 防线失效；
-    - apply 节点 cmx:candidates="initiator"：普通 userTask 的 flowable:assignee 不做
-      ${} 插值（仅多实例路径插值），写 "${initiator}" 会落成字面量——必须用关系型候选
-      表达式经 resolver 解析为 [initiator] 单人直派。
+    - 审批定义存在性：apply 节点必须已配置审批对象（发起人），否则提交闸拦截发起
+      （脚本步骤 5 保存后经 /approval-defs/detail 断言）。
 
   ★ 变量契约（强校验 D2/D3）：cmx:varValidation="strict" + required 四变量是发布闸
     （publish/activate 拒绝 lenient+required 组合）与发起边界硬校验的载体——缺
     initiator / docNo / bizTable / bizId 任一发起即被拒。initiatorName 为展示快照
     （可回退按 initiator 回查），故意不声明 required。
+  ★ 发起组织（D6）：发起参数建议显式携带 orgId（生效组织回退链 param → 发起人主属 →
+    [flow].default_org_id）；系统键（M2M）发起必须显式 orgId，否则提交闸 400。
 -->
 <definitions xmlns="http://www.omg.org/spec/BPMN/20100524/MODEL" xmlns:flowable="http://flowable.org/bpmn" xmlns:cmx="http://cmx/flow">
   <process id="mdm_cr_approval" name="主数据变更审批" isExecutable="true" cmx:withdrawPolicy="lenient" cmx:varValidation="strict">
@@ -32,11 +38,12 @@
     </extensionElements>
     <startEvent id="s"/>
     <sequenceFlow id="f0" sourceRef="s" targetRef="apply"/>
-    <!-- 发起人确认：MDM submit 后端代确认（以发起人身份 complete），撤回/取回的落点 -->
-    <userTask id="apply" name="发起人确认" cmx:candidates="initiator" cmx:formKey="mdm.cr.review" cmx:formMode="edit"/>
+    <!-- 发起人确认：MDM submit 后端代确认（以发起人身份 complete），撤回/取回的落点。
+         审批对象（发起人）在审批定义中配置（selfApproval=normal 真审批）。 -->
+    <userTask id="apply" name="发起人确认"/>
     <sequenceFlow id="f1" sourceRef="apply" targetRef="review"/>
-    <!-- 审批：候选池认领（mdm_approver 角色，start 时物化）；「驳回」= complete(decision=reject) -->
-    <userTask id="review" name="主数据审批" flowable:candidateGroups="mdm_approver" cmx:formKey="mdm.cr.review" cmx:formMode="approve"/>
+    <!-- 审批：审批对象（mdm_approver 角色）在审批定义中配置；「驳回」= complete(decision=reject) -->
+    <userTask id="review" name="主数据审批"/>
     <sequenceFlow id="f2" sourceRef="review" targetRef="gw"/>
     <exclusiveGateway id="gw" name="审批结论"/>
     <sequenceFlow id="fReject" sourceRef="gw" targetRef="eReject" name="驳回">

@@ -6,7 +6,10 @@
  * property：选中待办的流程轨迹 + 审批意见历史。
  *
  * 数据源：F2 的 POST /api/flow/tasks/my（我的待办 / 待认领）、POST /api/flow/instances/detail
- *        （轨迹）、POST /api/flow/instances/comments（意见历史）。办理/认领/转签走现成端点。
+ *        （轨迹）、POST /api/flow/instances/comments（意见历史）。办理/认领走现成端点；
+ *        协作菜单（转签/委派/前加签/后加签/减签）走 tasks/{transfer,delegate,addsign,removesign}
+ *        （批4 §5.3，减签 reason 必填、可用性从实例视图 openTasks 的 SUSPENDED 判定，零新端点）；
+ *        已办列表作废行（delegationState='CANCELED'，批4 §5.5）不过滤，行上标「已作废」徽章。
  *
  * 打开表单：复用报表设计器验证过的 openWorkNode 5 级兜底链（openTab→openWorkspaceNode→
  *          POST /api/workspace-nodes→postMessage→CustomEvent），把 {formKey,taskId,bizRef,mode}
@@ -276,6 +279,24 @@ function startableCard (d) {
   </article>`
 }
 
+// 已办作废行（批4 §5.5）：后端口径 delegationState='CANCELED'（completed=true 保留行）。
+// 列表投影（raw_todo_json）映射成布尔 canceled 字段，两个字段任一命中即认（兼容两种投影）。
+function isCanceled (t) {
+  return t?.canceled === true || String(t?.delegationState || '') === 'CANCELED'
+}
+
+// 减签可用性（批4 §5.3，零新端点）：从 property 区已加载的实例快照（state.trail =
+// /api/flow/instances/detail 返回）判断——openTasks 中存在 delegationState==='SUSPENDED'
+// 的未办结任务（前加签挂起的父任务）才可减。实例详情只在点选卡片加载轨迹后才有；
+// 未选中 / 未加载的卡片拿不到数据 → 菜单项置灰，title 引导先点卡片在右侧加载实例详情。
+function canRemoveSign (t) {
+  if (state.selected?.taskId !== t.taskId || !state.trail) return false
+  const rows = Array.isArray(state.trail.openTasks)
+    ? state.trail.openTasks
+    : (state.trail.tasks || []).filter((x) => !x.completed)
+  return rows.some((x) => String(x?.delegationState || '') === 'SUSPENDED')
+}
+
 function todoCard (t) {
   const active = state.selected?.taskId === t.taskId
   const amount = t.amount != null && t.amount !== '' ? `¥${t.amount}` : ''
@@ -297,9 +318,21 @@ function todoCard (t) {
   } else if (t.claimable) {
     acts = `<button class="todo-btn primary" data-claim="${esc(t.taskId)}">认领</button>`
   } else {
+    // 协作菜单（批4 §5.3）：转签之外新增委派/前加签/后加签/减签。减签需实例视图中
+    // 存在加签挂起任务（canRemoveSign），拿不到实例数据时置灰并 title 引导。
+    const removesignOk = canRemoveSign(t)
+    const removesignTip = removesignOk
+      ? '减掉某位被加签人（连带其下游加签链），被挂起任务自动恢复'
+      : '需先在右侧查看流程轨迹加载实例详情（且实例中存在加签挂起任务才可减签）'
     acts = `<button class="todo-btn primary" data-open="${esc(t.taskId)}">办理</button>
       <button class="todo-btn icon" data-card-menu="${esc(t.taskId)}" aria-haspopup="menu" aria-expanded="${menuOpen ? 'true' : 'false'}" title="更多操作"><ui5-icon name="overflow"></ui5-icon></button>
-      ${menuOpen ? `<div class="todo-card-menu" role="menu"><button role="menuitem" data-transfer="${esc(t.taskId)}">转签</button></div>` : ''}`
+      ${menuOpen ? `<div class="todo-card-menu" role="menu">
+        <button role="menuitem" data-collab="transfer" data-task="${esc(t.taskId)}">转签</button>
+        <button role="menuitem" data-collab="delegate" data-task="${esc(t.taskId)}">委派</button>
+        <button role="menuitem" data-collab="addsign-before" data-task="${esc(t.taskId)}">前加签</button>
+        <button role="menuitem" data-collab="addsign-after" data-task="${esc(t.taskId)}">后加签</button>
+        <button role="menuitem" data-collab="removesign" data-task="${esc(t.taskId)}" ${removesignOk ? '' : 'disabled'} title="${esc(removesignTip)}">减签</button>
+      </div>` : ''}`
   }
   const icon = cat === 'initiated' ? 'journey-arrive' : (t.claimable ? 'inbox' : (cat === 'cc' ? 'email' : (cat === 'done' ? 'accept' : 'workflow-tasks')))
   return `<article class="todo-card ${active ? 'active' : ''} ${t.urgent ? 'urgent' : ''} ${menuOpen ? 'menu-open' : ''}" data-task="${esc(t.taskId)}">
@@ -308,6 +341,7 @@ function todoCard (t) {
       <div class="todo-card-title"><b>${esc(t.businessKey || t.instanceId)}</b><span>${esc(t.definitionName || t.definitionKey || '')}</span></div>
       <div class="todo-card-meta">
         <span class="node"><ui5-icon name="workflow-tasks"></ui5-icon>${esc(t.nodeName || t.nodeBpmnId || '')}</span>
+        ${isCanceled(t) ? '<span class="canceled" title="该任务已被减签作废，不再计入审批流"><ui5-icon name="sys-cancel"></ui5-icon>已作废</span>' : ''}
         ${t.applicant ? `<span><ui5-icon name="employee"></ui5-icon>${esc(t.applicant)}</span>` : ''}
         ${amount ? `<span><ui5-icon name="money-bills"></ui5-icon>${esc(amount)}</span>` : ''}
         ${elementLabel(t.elementValue) ? `<span class="mi" title="本待办处理的明细项"><ui5-icon name="product"></ui5-icon>${esc(elementLabel(t.elementValue))}</span>` : ''}
@@ -598,6 +632,8 @@ function dialogHtml () {
       </div>
     </div>`
   }
+  // 协作对话框（转签/委派/前加签/后加签/减签共用同一套 mask+搜索+选人骨架）。
+  const meta = COLLAB_KINDS[d.kind] || COLLAB_KINDS.transfer
   const users = (d.users || []).filter((u) => {
     const kw = (d.keyword || '').trim().toLowerCase()
     if (!kw) return true
@@ -605,7 +641,7 @@ function dialogHtml () {
   })
   return `<div class="todo-dialog-mask" data-dialog>
     <div class="todo-dialog" role="dialog" aria-modal="true" aria-labelledby="todo-user-title" tabindex="-1">
-      <div class="todo-dialog-head"><b id="todo-user-title">转签给</b><small>${esc(d.businessKey || '')}</small></div>
+      <div class="todo-dialog-head"><b id="todo-user-title">${esc(meta.title)}</b><small>${esc(d.businessKey || '')}</small></div>
       <div class="todo-search dialog-search"><ui5-icon name="search"></ui5-icon>
         <input data-user-search value="${esc(d.keyword || '')}" placeholder="搜索姓名 / 账号 / 用户 ID"></div>
       ${d.loading ? '<div class="todo-hint">加载用户…</div>' : ''}
@@ -615,9 +651,14 @@ function dialogHtml () {
             <b>${esc(u.nickname || u.username || u.id)}</b><small>${esc(u.username || '')} · ${esc(u.id)}</small>
           </button>`).join('') : (d.loading ? '' : '<div class="todo-hint">没有匹配用户</div>')}
       </div>
+      <div class="todo-remark-block">
+        <label class="todo-remark-label">${esc(meta.reasonLabel)}${meta.reasonRequired ? '<i class="todo-required" aria-hidden="true">*</i>' : ''}</label>
+        <textarea class="todo-remark" data-dialog-remark rows="2" placeholder="${esc(meta.reasonPlaceholder)}">${esc(d.remark || '')}</textarea>
+        ${d.remarkError ? `<div class="todo-inline-error">${esc(d.remarkError)}</div>` : ''}
+      </div>
       <div class="todo-dialog-actions">
         <button class="todo-btn" data-dialog-cancel>取消</button>
-        <button class="todo-btn primary" data-dialog-confirm ${(d.selectedUserId && !d.submitting) ? '' : 'disabled'}>${d.submitting ? '提交中…' : '确认转签'}</button>
+        <button class="todo-btn primary" data-dialog-confirm ${(d.selectedUserId && !d.submitting) ? '' : 'disabled'}>${d.submitting ? '提交中…' : esc(meta.confirm)}</button>
       </div>
     </div>
   </div>`
@@ -675,7 +716,7 @@ function bind (root, view, host) {
       })
     }
     root.querySelectorAll('[data-claim]').forEach((b) => b.addEventListener('click', (e) => { e.stopPropagation(); claimTodo(b.dataset.claim) }))
-    root.querySelectorAll('[data-transfer]').forEach((b) => b.addEventListener('click', (e) => { e.stopPropagation(); openTransferDialog(b.dataset.transfer) }))
+    root.querySelectorAll('[data-collab]').forEach((b) => b.addEventListener('click', (e) => { e.stopPropagation(); openCollabDialog(b.dataset.collab, b.dataset.task) }))
     root.querySelectorAll('[data-start]').forEach((b) => b.addEventListener('click', (e) => { e.stopPropagation(); openStartForm(b.dataset.start, b) }))
     root.querySelectorAll('[data-view]').forEach((b) => b.addEventListener('click', (e) => { e.stopPropagation(); viewTodo(b.dataset.view, b) }))
     root.querySelectorAll('[data-cancel]').forEach((b) => b.addEventListener('click', (e) => { e.stopPropagation(); cancelInstance(b.dataset.cancel) }))
@@ -701,6 +742,13 @@ function bindDialog (root) {
     state.dialog.selectedUserName = b.dataset.userName
     refreshView('content')
   }))
+  // 备注框（转签/委派/加签可空；减签必填，空值在 confirmDialogAction 拦截）：
+  // 只更新 state 不整帧重渲——重渲会丢输入光标；错误提示在确认时统一校验渲染。
+  root.querySelector('[data-dialog-remark]')?.addEventListener('input', (e) => {
+    if (!state.dialog) return
+    state.dialog.remark = e.target.value || ''
+    if (state.dialog.remarkError && String(state.dialog.remark || '').trim()) state.dialog.remarkError = ''
+  })
   root.querySelector('[data-dialog-confirm]')?.addEventListener('click', () => confirmDialogAction())
 }
 
@@ -1183,13 +1231,28 @@ function normalizeUser (u) {
   }
 }
 
-async function openTransferDialog (taskId) {
+// 协作动作元数据（批4 §5.3）：待办卡片「更多」菜单的转签/委派/前加签/后加签/减签共用
+// 同一套「选人 + 备注」对话框与提交链；键即菜单 data-collab 值。
+// addsign.before 语义（后端 AddSignReq）：true=前加签（办理顺序在己之前，父任务挂起 SUSPENDED）、
+// false=后加签——后端缺省 true，后加签必须显式传 false。removesign.reason 后端必填，前端先拦截。
+const COLLAB_KINDS = {
+  transfer: { title: '转签给', confirm: '确认转签', done: '已转签给', fail: '转签', reasonLabel: '备注（可选）', reasonPlaceholder: '备注（可空，默认记「待办中心转签」）', reasonRequired: false, endpoint: '/api/flow/tasks/transfer' },
+  delegate: { title: '委派给', confirm: '确认委派', done: '已委派给', fail: '委派', reasonLabel: '备注（可选）', reasonPlaceholder: '委派原因（可空）', reasonRequired: false, endpoint: '/api/flow/tasks/delegate' },
+  'addsign-before': { title: '前加签给', confirm: '确认前加签', done: '已前加签给', fail: '前加签', reasonLabel: '备注（可选）', reasonPlaceholder: '加签原因（可空）', reasonRequired: false, endpoint: '/api/flow/tasks/addsign', before: true },
+  'addsign-after': { title: '后加签给', confirm: '确认后加签', done: '已后加签给', fail: '后加签', reasonLabel: '备注（可选）', reasonPlaceholder: '加签原因（可空）', reasonRequired: false, endpoint: '/api/flow/tasks/addsign', before: false },
+  removesign: { title: '减签：移除', confirm: '确认减签', done: '已减签移除', fail: '减签', reasonLabel: '办理意见（必填）', reasonPlaceholder: '填写减签办理意见（必填）', reasonRequired: true, endpoint: '/api/flow/tasks/removesign' },
+}
+
+// 打开协作动作对话框（原 openTransferDialog 通用化）：kind ∈ COLLAB_KINDS。
+async function openCollabDialog (kind, taskId) {
+  const meta = COLLAB_KINDS[kind]
   const t = state.todos.find((x) => x.taskId === taskId)
-  if (!t) return
+  if (!meta || !t) return
   state.cardMenu = ''
   state.dialog = {
-    kind: 'transfer', taskId, task: t, businessKey: t.businessKey || t.instanceId,
+    kind, taskId, task: t, businessKey: t.businessKey || t.instanceId,
     users: [], keyword: '', selectedUserId: '', selectedUserName: '',
+    remark: '', remarkError: '',
     loading: true, error: '', submitting: false,
   }
   refreshView('content')
@@ -1206,12 +1269,12 @@ async function openTransferDialog (taskId) {
       const flowUsers = await apiJson('/api/flow/identity/list', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ entity: 'users' }) }).catch(() => null)
       users = (flowUsers?.items || []).map(normalizeUser).filter(Boolean)
     }
-    if (state.dialog?.kind !== 'transfer' || state.dialog.taskId !== taskId) return
+    if (state.dialog?.taskId !== taskId || !COLLAB_KINDS[state.dialog?.kind]) return
     state.dialog.users = users.filter((u) => u.id)
     rememberUserSnapshots(users)
     state.dialog.loading = false
   } catch (e) {
-    if (state.dialog?.kind !== 'transfer' || state.dialog.taskId !== taskId) return
+    if (state.dialog?.taskId !== taskId || !COLLAB_KINDS[state.dialog?.kind]) return
     state.dialog.loading = false
     state.dialog.error = `用户列表加载失败：${e.message}`
   }
@@ -1249,26 +1312,45 @@ async function confirmDialogAction () {
     if (d.action === 'withdraw') await performWithdrawInstance(d.payload)
     return
   }
-  if (!d.selectedUserId) return
+  const meta = COLLAB_KINDS[d.kind]
+  if (!meta || !d.selectedUserId) return
+  const remark = String(d.remark || '').trim()
+  // 减签 reason 后端必填（400 拒收）——前端空值拦截 + 红色提示，不打无效请求。
+  if (meta.reasonRequired && !remark) {
+    d.remarkError = '减签必须填写办理意见'
+    refreshView('content')
+    focusDialog()
+    return
+  }
   d.submitting = true
   refreshView('content')
+  // body 契约（全部 POST + JSON）：transfer/delegate {taskId,instanceId,fromUser,toUser,reason?}；
+  // addsign 另带 before（后端缺省 true=前加签，后加签必须显式 false）；removesign reason 必填。
+  const body = {
+    taskId: d.taskId,
+    instanceId: d.task.instanceId,
+    fromUser: currentUser(),
+    toUser: d.selectedUserId,
+  }
+  if (d.kind === 'transfer') {
+    body.reason = remark || `待办中心转签给 ${d.selectedUserName || d.selectedUserId}`   // 原口径不变
+  } else if (d.kind === 'removesign') {
+    body.reason = remark
+  } else {
+    body.reason = remark || null
+    if (d.kind === 'addsign-before' || d.kind === 'addsign-after') body.before = !!meta.before
+  }
   try {
-    await apiJson('/api/flow/tasks/transfer', {
+    await apiJson(meta.endpoint, {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        taskId: d.taskId,
-        instanceId: d.task.instanceId,
-        fromUser: currentUser(),
-        toUser: d.selectedUserId,
-        reason: `待办中心转签给 ${d.selectedUserName || d.selectedUserId}`,
-      }),
+      body: JSON.stringify(body),
     })
     state.dialog = null
-    toast(`已转签给 ${d.selectedUserName || d.selectedUserId}`)
+    toast(`${meta.done} ${d.selectedUserName || d.selectedUserId}`)
     loadTodos()
   } catch (e) {
     d.submitting = false
-    d.error = `转签失败：${e.message}`
+    d.error = `${meta.fail}失败：${e.message}`
     refreshView('content')
   }
 }
@@ -1452,6 +1534,9 @@ function styleCss () {
   .todo-card-meta span.node{color:var(--brand);border-color:color-mix(in srgb,var(--brand) 34%,var(--line));background:color-mix(in srgb,var(--brand) 9%,var(--tile));font-weight:600;min-width:0}
   .todo-card-meta span.node ui5-icon{flex:0 0 auto}
   .todo-card-meta span.warn{color:var(--warn);border-color:color-mix(in srgb,var(--warn) 38%,var(--line));background:color-mix(in srgb,var(--warn) 10%,var(--tile))}
+  /* 已办作废行徽章：--red 即 var(--sapNegativeColor) 派生（light/dark 自动翻） */
+  .todo-card-meta span.canceled{color:var(--red);border-color:color-mix(in srgb,var(--red) 38%,var(--line));background:color-mix(in srgb,var(--red) 10%,var(--tile));font-weight:600}
+  .todo-card-meta span.canceled ui5-icon{flex:0 0 auto}
   .todo-card-meta ui5-icon{width:.72rem;height:.72rem}
   .todo-card-act{position:relative;display:flex;flex-direction:row;align-items:center;gap:6px;flex:0 0 auto}
   .todo-card-act .todo-btn{white-space:nowrap}
@@ -1465,6 +1550,9 @@ function styleCss () {
   .todo-card-menu button:hover,.todo-card-menu button:focus-visible{background:color-mix(in srgb,var(--brand) 10%,var(--tile));outline:none}
   .todo-card-menu span{color:var(--muted);cursor:default}
   .todo-card-menu .danger{color:var(--red)}
+  /* 协作菜单里不可用的减签（实例视图未加载 / 无加签挂起任务） */
+  .todo-card-menu button:disabled{color:var(--muted);opacity:.55;cursor:not-allowed}
+  .todo-card-menu button:disabled:hover,.todo-card-menu button:disabled:focus-visible{background:transparent}
   .todo-empty{display:flex;flex-direction:column;align-items:center;gap:10px;color:var(--muted);font-size:12.5px;padding:56px 16px;text-align:center}
   .todo-empty ui5-icon{width:2rem;height:2rem;color:color-mix(in srgb,var(--muted) 60%,transparent)}
 
@@ -1535,6 +1623,13 @@ function styleCss () {
   .todo-user:hover,.todo-user:focus-visible,.todo-user.active{border-color:var(--brand);background:color-mix(in srgb,var(--brand) 10%,var(--tile));outline:none}
   .todo-user b{display:block;font-size:12.5px}
   .todo-user small{display:block;margin-top:2px;color:var(--muted);font-size:11px;overflow-wrap:anywhere}
+  /* 协作对话框备注区（转签/委派/加签可空；减签必填，空值红色提示） */
+  .todo-remark-block{flex:0 0 auto;padding:10px 17px 0}
+  .todo-remark-label{display:block;font-size:11px;font-weight:700;color:var(--muted);margin-bottom:5px}
+  .todo-remark-label .todo-required{color:var(--red);font-style:normal;margin-right:2px}
+  .todo-remark{width:100%;min-height:52px;font:inherit;font-size:12.5px;border:1px solid var(--line);border-radius:8px;padding:7px 9px;resize:vertical;background:var(--tile);color:var(--ink)}
+  .todo-remark:focus{outline:none;border-color:var(--brand);box-shadow:0 0 0 2px var(--brand-soft)}
+  .todo-remark-block .todo-inline-error{margin-top:6px}
   .todo-dialog-actions{display:flex;justify-content:flex-end;gap:8px;padding:14px 17px 16px}
 
   /* toast */

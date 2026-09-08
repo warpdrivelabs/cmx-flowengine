@@ -32,7 +32,7 @@ const EXT_BPMN: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
     <sequenceFlow id="s0" sourceRef="start" targetRef="svc"/>
     <serviceTask id="svc" name="外部支付" flowable:type="external-worker" flowable:topic="pay"/>
     <sequenceFlow id="s1" sourceRef="svc" targetRef="approve"/>
-    <userTask id="approve" name="审批" flowable:assignee="user1"/>
+    <userTask id="approve" name="审批"/>
     <sequenceFlow id="s2" sourceRef="approve" targetRef="end"/>
     <endEvent id="end"/>
   </process>
@@ -40,6 +40,7 @@ const EXT_BPMN: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 
 async fn start(store: &InMemoryStore) -> (Engine<InMemoryStore>, String) {
     let mut engine = Engine::new(store.clone());
+    cmx_flow_tests::install_approval(&mut engine, &[("a7", &[cmx_flow_tests::spec("approve", "user(user1)").mi("single", "", "", "")])]);
     engine.deploy(compile(EXT_BPMN).expect("编译")).expect("部署");
     engine.register_delegate("someInProc", InProcDelegate);
     let started = engine

@@ -18,9 +18,8 @@ const PARALLEL_ALL_BPMN: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
   <process id="countersign_all" name="全员会签" isExecutable="true">
     <startEvent id="start"/>
     <sequenceFlow id="s0" sourceRef="start" targetRef="sign"/>
-    <userTask id="sign" name="会签" flowable:assignee="${approver}">
-      <multiInstanceLoopCharacteristics isSequential="false"
-           flowable:collection="approvers" flowable:elementVariable="approver"/>
+    <userTask id="sign" name="会签">
+      
     </userTask>
     <sequenceFlow id="s1" sourceRef="sign" targetRef="done"/>
     <endEvent id="done"/>
@@ -34,11 +33,8 @@ const PARALLEL_MAJORITY_BPMN: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
   <process id="countersign_majority" name="过半会签" isExecutable="true">
     <startEvent id="start"/>
     <sequenceFlow id="s0" sourceRef="start" targetRef="sign"/>
-    <userTask id="sign" name="会签" flowable:assignee="${approver}">
-      <multiInstanceLoopCharacteristics isSequential="false"
-           flowable:collection="approvers" flowable:elementVariable="approver">
-        <completionCondition>${nrOfCompletedInstances/nrOfInstances &gt;= 0.5}</completionCondition>
-      </multiInstanceLoopCharacteristics>
+    <userTask id="sign" name="会签">
+      
     </userTask>
     <sequenceFlow id="s1" sourceRef="sign" targetRef="done"/>
     <endEvent id="done"/>
@@ -53,10 +49,7 @@ const SEQUENTIAL_BPMN: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
     <startEvent id="start"/>
     <sequenceFlow id="s0" sourceRef="start" targetRef="chain"/>
     <userTask id="chain" name="逐级审批">
-      <multiInstanceLoopCharacteristics isSequential="true"
-           flowable:collection="approvers">
-        <completionCondition>${rejected == true}</completionCondition>
-      </multiInstanceLoopCharacteristics>
+      
     </userTask>
     <sequenceFlow id="s1" sourceRef="chain" targetRef="done"/>
     <endEvent id="done"/>
@@ -66,7 +59,8 @@ const SEQUENTIAL_BPMN: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 fn engine_for(bpmn: &str) -> (Engine<InMemoryStore>, InMemoryStore) {
     let store = InMemoryStore::new();
     let def = compile(bpmn).expect("应能编译");
-    let engine = Engine::new(store.clone());
+    let mut engine = Engine::new(store.clone());
+    cmx_flow_tests::install_approval(&mut engine, &[("countersign_all", &[cmx_flow_tests::spec("sign", "").mi("parallel", "approvers", "approver", "")]), ("countersign_majority", &[cmx_flow_tests::spec("sign", "").mi("parallel", "approvers", "approver", "${nrOfCompletedInstances/nrOfInstances >= 0.5}")]), ("or_sign", &[cmx_flow_tests::spec("chain", "").mi("sequential", "approvers", "", "${rejected == true}")])]);
     engine.deploy(def).expect("部署应成功");
     (engine, store)
 }
@@ -138,11 +132,20 @@ async fn parallel_countersign_majority_short_circuits() {
     assert_eq!(done.state, InstanceState::Completed, "过半应提前完成");
     assert!(done.open_tasks.is_empty(), "剩余 2 个任务应被作废");
 
-    // 落库校验：作废任务已从活动任务集移除（仅剩 3 个已办结）。
+    // P0 统一作废口径：收口作废的 2 个任务**保留行**（completed=true + CANCELED 标记），
+    // 与 3 个真实办结同存历史——已办中心可区分「办结」与「被作废」。
     let snap = store.load_snapshot(&started.instance_id).await.unwrap();
     let open = snap.tasks.iter().filter(|t| !t.completed).count();
     assert_eq!(open, 0, "收口后无未办结任务");
-    assert_eq!(snap.tasks.iter().filter(|t| t.completed).count(), 3);
+    assert_eq!(snap.tasks.iter().filter(|t| t.completed).count(), 5);
+    assert_eq!(
+        snap.tasks
+            .iter()
+            .filter(|t| t.delegation_state.as_deref() == Some("CANCELED"))
+            .count(),
+        2,
+        "2 个被作废任务 CANCELED 留痕"
+    );
     // MI 域应标记 finished。
     assert!(snap.mi_scopes.iter().all(|s| s.finished), "域应已收口");
 }
@@ -216,11 +219,12 @@ async fn empty_collection_skips_multi_instance_node() {
         .start_process("countersign_all", vars, None)
         .await
         .unwrap();
-    // 空集合 → MI 节点直接跳过 → 直达结束。
+    // P0 语义：空集合 → 域级 empty_policy（缺省 Incident）→ 实例 Active、域停靠。
+    // 旧「空集合跳过节点直达完成」废止——跳过须显式配 empty_policy=auto_pass（见 p0_auto_pass）。
     assert_eq!(
         started.state,
-        InstanceState::Completed,
-        "空集合应跳过并完成"
+        InstanceState::Active,
+        "空集合停靠 Incident，实例 Active"
     );
     assert!(started.open_tasks.is_empty());
 }

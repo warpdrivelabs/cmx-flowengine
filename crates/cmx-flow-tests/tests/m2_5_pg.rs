@@ -22,13 +22,13 @@ const INTERRUPTING_BPMN: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
   <process id="pg_timed_approve" name="PG限时审批" isExecutable="true">
     <startEvent id="start"/>
     <sequenceFlow id="s0" sourceRef="start" targetRef="manager"/>
-    <userTask id="manager" name="经理审批" flowable:assignee="经理"/>
+    <userTask id="manager" name="经理审批"/>
     <sequenceFlow id="s1" sourceRef="manager" targetRef="done"/>
     <boundaryEvent id="timeout" attachedToRef="manager">
       <timerEventDefinition><timeDuration>PT24H</timeDuration></timerEventDefinition>
     </boundaryEvent>
     <sequenceFlow id="s2" sourceRef="timeout" targetRef="director"/>
-    <userTask id="director" name="总监审批" flowable:assignee="总监"/>
+    <userTask id="director" name="总监审批"/>
     <sequenceFlow id="s3" sourceRef="director" targetRef="done"/>
     <endEvent id="done"/>
   </process>
@@ -92,7 +92,8 @@ async fn pg_boundary_timer_persists_and_fires_after_restart() {
 
     // —— 进程 1：起流程，停在经理审批，定时器作业落库，然后「退出」 —— //
     let instance_id = {
-        let e1 = Engine::with_clock(store.clone(), Arc::new(clock.clone()));
+        let mut e1 = Engine::with_clock(store.clone(), Arc::new(clock.clone()));
+        cmx_flow_tests::install_approval(&mut e1, &[("pg_timed_approve", &[cmx_flow_tests::spec("manager", "user(经理)").mi("single", "", "", ""), cmx_flow_tests::spec("director", "user(总监)").mi("single", "", "", "")])]);
         e1.deploy(def.clone()).unwrap();
         let started = e1
             .start_process(
@@ -121,7 +122,8 @@ async fn pg_boundary_timer_persists_and_fires_after_restart() {
     };
 
     // —— 进程 2（全新 Engine，模拟重启）：拨快超时 → 从库触发 —— //
-    let e2 = Engine::with_clock(store.clone(), Arc::new(clock.clone()));
+    let mut e2 = Engine::with_clock(store.clone(), Arc::new(clock.clone()));
+    cmx_flow_tests::install_approval(&mut e2, &[("pg_timed_approve", &[cmx_flow_tests::spec("manager", "user(经理)").mi("single", "", "", ""), cmx_flow_tests::spec("director", "user(总监)").mi("single", "", "", "")])]);
     e2.deploy(def).unwrap();
     clock.advance(Duration::hours(25));
     let fired = e2.trigger_due_timers(100).await.unwrap();
@@ -164,7 +166,8 @@ async fn pg_complete_before_timeout_removes_job_from_db() {
     store.ensure_schema().await.expect("建表应成功");
     let def = compile(INTERRUPTING_BPMN).unwrap();
     let clock = TestClock::new(t0());
-    let engine = Engine::with_clock(store.clone(), Arc::new(clock.clone()));
+    let mut engine = Engine::with_clock(store.clone(), Arc::new(clock.clone()));
+    cmx_flow_tests::install_approval(&mut engine, &[("pg_timed_approve", &[cmx_flow_tests::spec("manager", "user(经理)").mi("single", "", "", ""), cmx_flow_tests::spec("director", "user(总监)").mi("single", "", "", "")])]);
     engine.deploy(def).unwrap();
 
     let started = engine

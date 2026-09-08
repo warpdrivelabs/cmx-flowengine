@@ -17,13 +17,13 @@ const MSG_FLOW: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
   <process id="msg_flow" name="等外部裁决" isExecutable="true">
     <startEvent id="start"/>
     <sequenceFlow id="s0" sourceRef="start" targetRef="apply"/>
-    <userTask id="apply" name="申请" flowable:assignee="u"/>
+    <userTask id="apply" name="申请"/>
     <sequenceFlow id="s1" sourceRef="apply" targetRef="msgWait"/>
     <intermediateCatchEvent id="msgWait" name="等外部裁决" cmx:correlationVar="orderId">
       <messageEventDefinition messageRef="verdictReceived"/>
     </intermediateCatchEvent>
     <sequenceFlow id="s2" sourceRef="msgWait" targetRef="finalize"/>
-    <userTask id="finalize" name="终审" flowable:assignee="boss"/>
+    <userTask id="finalize" name="终审"/>
     <sequenceFlow id="s3" sourceRef="finalize" targetRef="done"/>
     <endEvent id="done"/>
   </process>
@@ -31,7 +31,8 @@ const MSG_FLOW: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 
 fn engine_with() -> (Engine<InMemoryStore>, InMemoryStore) {
     let store = InMemoryStore::new();
-    let engine = Engine::new(store.clone());
+    let mut engine = Engine::new(store.clone());
+    cmx_flow_tests::install_approval(&mut engine, &[("msg_flow", &[cmx_flow_tests::spec("apply", "user(u)").mi("single", "", "", ""), cmx_flow_tests::spec("finalize", "user(boss)").mi("single", "", "", "")])]);
     engine.deploy(compile(MSG_FLOW).expect("编译")).expect("部署");
     (engine, store)
 }

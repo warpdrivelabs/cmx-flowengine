@@ -21,11 +21,10 @@
     <bpmn:startEvent id="start" name="提交报销"/>
     <bpmn:sequenceFlow id="f0" sourceRef="start" targetRef="manager"/>
 
-    <bpmn:userTask id="manager" name="部门经理初审" cmx:candidates="position(df_mgr)"/>
+    <bpmn:userTask id="manager" name="部门经理初审"/>
     <bpmn:sequenceFlow id="f1" sourceRef="manager" targetRef="finance"/>
 
-    <bpmn:userTask id="finance" name="财务组审批" flowable:candidateGroups="df_finance"
-                   cmx:cc="role(df_finance)"/>
+    <bpmn:userTask id="finance" name="财务组审批"/>
     <bpmn:sequenceFlow id="f2" sourceRef="finance" targetRef="done"/>
 
     <bpmn:endEvent id="done" name="审批完成"/>

@@ -18,7 +18,7 @@ const BPMN: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
   <process id="pg_transfer" name="PG转签" isExecutable="true">
     <startEvent id="start"/>
     <sequenceFlow id="s0" sourceRef="start" targetRef="review"/>
-    <userTask id="review" name="审批" flowable:assignee="张三"/>
+    <userTask id="review" name="审批"/>
     <sequenceFlow id="s1" sourceRef="review" targetRef="done"/>
     <endEvent id="done"/>
   </process>
@@ -80,7 +80,8 @@ async fn pg_add_sign_persists_and_resumes_after_restart() {
 
     // 进程 1：起流程 → 前加签王五 → 退出。
     let (iid, task_id, temp_id) = {
-        let e1 = Engine::new(store.clone());
+        let mut e1 = Engine::new(store.clone());
+        cmx_flow_tests::install_approval(&mut e1, &[("pg_transfer", &[cmx_flow_tests::spec("review", "user(张三)").mi("single", "", "", "")])]);
         e1.deploy(def.clone()).unwrap();
         let s = e1
             .start_process("pg_transfer", Variables::new(), Some("PG-TR-001".into()))
@@ -130,7 +131,8 @@ async fn pg_add_sign_persists_and_resumes_after_restart() {
     };
 
     // 进程 2（重启）：从库恢复 → 王五办结临时 → 原任务恢复 → 张三办结 → 完成。
-    let e2 = Engine::new(store.clone());
+    let mut e2 = Engine::new(store.clone());
+    cmx_flow_tests::install_approval(&mut e2, &[("pg_transfer", &[cmx_flow_tests::spec("review", "user(张三)").mi("single", "", "", "")])]);
     e2.deploy(def).unwrap();
     // 恢复的加签结构完整。
     let snap = e2.store().load_snapshot(&iid).await.unwrap();

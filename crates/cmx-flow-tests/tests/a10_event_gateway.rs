@@ -22,7 +22,7 @@ const EBG_MSG_VS_TIMER_BPMN: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
   <process id="race" name="竞速流程" isExecutable="true">
     <startEvent id="start"/>
     <sequenceFlow id="s0" sourceRef="start" targetRef="submit"/>
-    <userTask id="submit" name="提交" flowable:assignee="申请人"/>
+    <userTask id="submit" name="提交"/>
     <sequenceFlow id="s1" sourceRef="submit" targetRef="gw"/>
     <eventBasedGateway id="gw" name="等消息或超时"/>
     <sequenceFlow id="s_msg" sourceRef="gw" targetRef="catch_msg"/>
@@ -35,7 +35,7 @@ const EBG_MSG_VS_TIMER_BPMN: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
     </intermediateCatchEvent>
     <sequenceFlow id="s_msg_next" sourceRef="catch_msg" targetRef="notify"/>
     <sequenceFlow id="s_tmr_next" sourceRef="catch_tmr" targetRef="notify"/>
-    <userTask id="notify" name="后续处理" flowable:assignee="经办人"/>
+    <userTask id="notify" name="后续处理"/>
     <sequenceFlow id="s_done" sourceRef="notify" targetRef="done"/>
     <endEvent id="done"/>
   </process>
@@ -59,8 +59,8 @@ const EBG_DUAL_TIMER_BPMN: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
     </intermediateCatchEvent>
     <sequenceFlow id="s_a_next" sourceRef="catch_a" targetRef="result_a"/>
     <sequenceFlow id="s_b_next" sourceRef="catch_b" targetRef="result_b"/>
-    <userTask id="result_a" name="走A分支" flowable:assignee="u_a"/>
-    <userTask id="result_b" name="走B分支" flowable:assignee="u_b"/>
+    <userTask id="result_a" name="走A分支"/>
+    <userTask id="result_b" name="走B分支"/>
     <sequenceFlow id="s_ra" sourceRef="result_a" targetRef="done"/>
     <sequenceFlow id="s_rb" sourceRef="result_b" targetRef="done"/>
     <endEvent id="done"/>
@@ -75,7 +75,8 @@ fn build(bpmn: &str) -> (Engine<InMemoryStore>, InMemoryStore, TestClock) {
     let store = InMemoryStore::new();
     let clock = TestClock::new(t0());
     let def = compile(bpmn).expect("应能编译");
-    let engine = Engine::with_clock(store.clone(), Arc::new(clock.clone()));
+    let mut engine = Engine::with_clock(store.clone(), Arc::new(clock.clone()));
+    cmx_flow_tests::install_approval(&mut engine, &[("race", &[cmx_flow_tests::spec("submit", "user(申请人)").mi("single", "", "", ""), cmx_flow_tests::spec("notify", "user(经办人)").mi("single", "", "", "")]), ("dual_timer_race", &[cmx_flow_tests::spec("result_a", "user(u_a)").mi("single", "", "", ""), cmx_flow_tests::spec("result_b", "user(u_b)").mi("single", "", "", "")])]);
     engine.deploy(def).expect("部署成功");
     (engine, store, clock)
 }

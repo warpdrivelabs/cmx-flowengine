@@ -19,13 +19,13 @@ const INTERMEDIATE_TIMER_BPMN: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
   <process id="wait_then_advance" name="等待推进" isExecutable="true">
     <startEvent id="start"/>
     <sequenceFlow id="s0" sourceRef="start" targetRef="submit"/>
-    <userTask id="submit" name="提交" flowable:assignee="申请人"/>
+    <userTask id="submit" name="提交"/>
     <sequenceFlow id="s1" sourceRef="submit" targetRef="wait"/>
     <intermediateCatchEvent id="wait" name="等3天">
       <timerEventDefinition><timeDuration>PT72H</timeDuration></timerEventDefinition>
     </intermediateCatchEvent>
     <sequenceFlow id="s2" sourceRef="wait" targetRef="notify"/>
-    <userTask id="notify" name="通知" flowable:assignee="经办人"/>
+    <userTask id="notify" name="通知"/>
     <sequenceFlow id="s3" sourceRef="notify" targetRef="done"/>
     <endEvent id="done"/>
   </process>
@@ -42,7 +42,7 @@ const EXPR_TIMER_BPMN: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
       <timerEventDefinition><timeDuration>${waitDuration}</timeDuration></timerEventDefinition>
     </intermediateCatchEvent>
     <sequenceFlow id="s1" sourceRef="wait" targetRef="after"/>
-    <userTask id="after" name="到期办理" flowable:assignee="经办人"/>
+    <userTask id="after" name="到期办理"/>
     <sequenceFlow id="s2" sourceRef="after" targetRef="done"/>
     <endEvent id="done"/>
   </process>
@@ -59,7 +59,7 @@ const TIMEDATE_BPMN: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
       <timerEventDefinition><timeDate>2026-07-20T09:00:00Z</timeDate></timerEventDefinition>
     </intermediateCatchEvent>
     <sequenceFlow id="s1" sourceRef="wait" targetRef="after"/>
-    <userTask id="after" name="到期办理" flowable:assignee="经办人"/>
+    <userTask id="after" name="到期办理"/>
     <sequenceFlow id="s2" sourceRef="after" targetRef="done"/>
     <endEvent id="done"/>
   </process>
@@ -72,13 +72,13 @@ const TIMECYCLE_BPMN: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
   <process id="cycle_remind" name="周期催办" isExecutable="true">
     <startEvent id="start"/>
     <sequenceFlow id="s0" sourceRef="start" targetRef="approve"/>
-    <userTask id="approve" name="审批" flowable:assignee="审批人"/>
+    <userTask id="approve" name="审批"/>
     <sequenceFlow id="s1" sourceRef="approve" targetRef="done"/>
     <boundaryEvent id="remind" attachedToRef="approve" cancelActivity="false">
       <timerEventDefinition><timeCycle>R3/PT2H</timeCycle></timerEventDefinition>
     </boundaryEvent>
     <sequenceFlow id="s2" sourceRef="remind" targetRef="notify"/>
-    <userTask id="notify" name="催办" flowable:assignee="助理"/>
+    <userTask id="notify" name="催办"/>
     <sequenceFlow id="s3" sourceRef="notify" targetRef="done"/>
     <endEvent id="done"/>
   </process>
@@ -92,7 +92,8 @@ fn build(bpmn: &str) -> (Engine<InMemoryStore>, InMemoryStore, TestClock) {
     let store = InMemoryStore::new();
     let clock = TestClock::new(t0());
     let def = compile(bpmn).expect("应能编译");
-    let engine = Engine::with_clock(store.clone(), Arc::new(clock.clone()));
+    let mut engine = Engine::with_clock(store.clone(), Arc::new(clock.clone()));
+    cmx_flow_tests::install_approval(&mut engine, &[("wait_then_advance", &[cmx_flow_tests::spec("submit", "user(申请人)").mi("single", "", "", ""), cmx_flow_tests::spec("notify", "user(经办人)").mi("single", "", "", "")]), ("expr_wait", &[cmx_flow_tests::spec("after", "user(经办人)").mi("single", "", "", "")]), ("until_date", &[cmx_flow_tests::spec("after", "user(经办人)").mi("single", "", "", "")]), ("cycle_remind", &[cmx_flow_tests::spec("approve", "user(审批人)").mi("single", "", "", ""), cmx_flow_tests::spec("notify", "user(助理)").mi("single", "", "", "")])]);
     engine.deploy(def).expect("部署应成功");
     (engine, store, clock)
 }

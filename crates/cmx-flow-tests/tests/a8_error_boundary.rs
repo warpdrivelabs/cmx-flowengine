@@ -44,14 +44,14 @@ fn bpmn_with_error_boundary(error_ref_attr: &str) -> String {
     <sequenceFlow id="s0" sourceRef="start" targetRef="svc"/>
     <serviceTask id="svc" name="外部调用" flowable:class="extCall"/>
     <sequenceFlow id="s1" sourceRef="svc" targetRef="approve"/>
-    <userTask id="approve" name="正常审批" flowable:assignee="user1"/>
+    <userTask id="approve" name="正常审批"/>
     <sequenceFlow id="s2" sourceRef="approve" targetRef="end"/>
     <endEvent id="end"/>
     <boundaryEvent id="onErr" attachedToRef="svc">
       <errorEventDefinition {error_ref_attr}/>
     </boundaryEvent>
     <sequenceFlow id="s3" sourceRef="onErr" targetRef="handle"/>
-    <userTask id="handle" name="异常处理" flowable:assignee="ops"/>
+    <userTask id="handle" name="异常处理"/>
     <sequenceFlow id="s4" sourceRef="handle" targetRef="endErr"/>
     <endEvent id="endErr"/>
   </process>
@@ -62,6 +62,7 @@ fn bpmn_with_error_boundary(error_ref_attr: &str) -> String {
 async fn run(bpmn: &str, delegate: impl JavaDelegate + 'static) -> (InMemoryStore, String) {
     let store = InMemoryStore::new();
     let mut engine = Engine::new(store.clone());
+    cmx_flow_tests::install_approval(&mut engine, &[("a8", &[cmx_flow_tests::spec("approve", "user(user1)").mi("single", "", "", ""), cmx_flow_tests::spec("handle", "user(ops)").mi("single", "", "", "")])]);
     engine.deploy(compile(bpmn).expect("编译")).expect("部署");
     engine.register_delegate("extCall", delegate);
     let started = engine

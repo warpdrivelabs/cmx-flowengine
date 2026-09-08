@@ -74,7 +74,7 @@ const SUB_HQ: &str = r#"<definitions xmlns="http://www.omg.org/spec/BPMN/2010052
              xmlns:flowable="http://flowable.org/bpmn">
   <process id="fin_review_hq" name="总部财务复核" isExecutable="true">
     <startEvent id="s"/><sequenceFlow id="f0" sourceRef="s" targetRef="t"/>
-    <userTask id="t" name="总部三级复核" flowable:assignee="hq"/>
+    <userTask id="t" name="总部三级复核"/>
     <sequenceFlow id="f1" sourceRef="t" targetRef="e"/><endEvent id="e"/>
   </process></definitions>"#;
 
@@ -83,13 +83,14 @@ const SUB_BRANCH: &str = r#"<definitions xmlns="http://www.omg.org/spec/BPMN/201
              xmlns:flowable="http://flowable.org/bpmn">
   <process id="fin_review_branch" name="分公司财务复核" isExecutable="true">
     <startEvent id="s"/><sequenceFlow id="f0" sourceRef="s" targetRef="t"/>
-    <userTask id="t" name="分公司经理单签" flowable:assignee="branch"/>
+    <userTask id="t" name="分公司经理单签"/>
     <sequenceFlow id="f1" sourceRef="t" targetRef="e"/><endEvent id="e"/>
   </process></definitions>"#;
 
 fn engine_with_router(router: FakeRouter) -> (Engine<InMemoryStore>, InMemoryStore) {
     let store = InMemoryStore::new();
     let mut engine = Engine::new(store.clone());
+    cmx_flow_tests::install_approval(&mut engine, &[("fin_review_hq", &[cmx_flow_tests::spec("t", "user(hq)").mi("single", "", "", "")]), ("fin_review_branch", &[cmx_flow_tests::spec("t", "user(branch)").mi("single", "", "", "")])]);
     for xml in [MAIN_BPMN, SUB_HQ, SUB_BRANCH] {
         engine.deploy(compile(xml).unwrap()).unwrap();
     }
@@ -203,7 +204,8 @@ async fn routed_subflow_completes_and_returns_to_main() {
 async fn logical_key_without_router_incidents_not_leaks() {
     // 用逻辑 key 但未注入路由器 → 不再抛错留僵尸实例，而是把挂载点令牌转 Incident（可见可恢复）。
     let store = InMemoryStore::new();
-    let engine = Engine::new(store.clone());
+    let mut engine = Engine::new(store.clone());
+    cmx_flow_tests::install_approval(&mut engine, &[("fin_review_hq", &[cmx_flow_tests::spec("t", "user(hq)").mi("single", "", "", "")]), ("fin_review_branch", &[cmx_flow_tests::spec("t", "user(branch)").mi("single", "", "", "")])]);
     for xml in [MAIN_BPMN, SUB_HQ, SUB_BRANCH] {
         engine.deploy(compile(xml).unwrap()).unwrap();
     }

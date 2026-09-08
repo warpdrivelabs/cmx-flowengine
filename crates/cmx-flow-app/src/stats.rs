@@ -291,11 +291,10 @@ async fn group_pairs(db: &str, sql: &str, key_col: &str, val_col: &str) -> Vec<(
 /// 从行取第一个数值列（count 标量场景，列名可能是 count/c/?column?）。
 fn first_int(schema: &cmx_core::model::data::dataset::Schema, row: &Row) -> Option<i64> {
     for field in &schema.fields {
-        if let Some(v) = row.get_by_name(schema, &field.name) {
-            if let Some(n) = as_int(v) {
+        if let Some(v) = row.get_by_name(schema, &field.name)
+            && let Some(n) = as_int(v) {
                 return Some(n);
             }
-        }
     }
     None
 }

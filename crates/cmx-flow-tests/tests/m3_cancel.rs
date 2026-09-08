@@ -17,7 +17,7 @@ const SIMPLE_BPMN: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
   <process id="simple_approve" name="单人审批" isExecutable="true">
     <startEvent id="start"/>
     <sequenceFlow id="s0" sourceRef="start" targetRef="review"/>
-    <userTask id="review" name="审批" flowable:assignee="manager"/>
+    <userTask id="review" name="审批"/>
     <sequenceFlow id="s1" sourceRef="review" targetRef="done"/>
     <endEvent id="done"/>
   </process>
@@ -30,9 +30,8 @@ const COUNTERSIGN_BPMN: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
   <process id="cs" name="会签" isExecutable="true">
     <startEvent id="start"/>
     <sequenceFlow id="s0" sourceRef="start" targetRef="sign"/>
-    <userTask id="sign" name="会签" flowable:assignee="${approver}">
-      <multiInstanceLoopCharacteristics isSequential="false"
-           flowable:collection="approvers" flowable:elementVariable="approver"/>
+    <userTask id="sign" name="会签">
+      
     </userTask>
     <sequenceFlow id="s1" sourceRef="sign" targetRef="done"/>
     <endEvent id="done"/>
@@ -42,7 +41,8 @@ const COUNTERSIGN_BPMN: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 fn engine_for(bpmn: &str) -> (Engine<InMemoryStore>, InMemoryStore) {
     let store = InMemoryStore::new();
     let def = compile(bpmn).expect("应能编译");
-    let engine = Engine::new(store.clone());
+    let mut engine = Engine::new(store.clone());
+    cmx_flow_tests::install_approval(&mut engine, &[("simple_approve", &[cmx_flow_tests::spec("review", "user(manager)").mi("single", "", "", "")]), ("cs", &[cmx_flow_tests::spec("sign", "").mi("parallel", "approvers", "approver", "")])]);
     engine.deploy(def).expect("部署应成功");
     (engine, store)
 }

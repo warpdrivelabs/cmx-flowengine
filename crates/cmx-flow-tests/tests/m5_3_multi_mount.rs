@@ -94,7 +94,7 @@ const ORDER_REVIEW: &str = r#"<definitions xmlns="http://www.omg.org/spec/BPMN/2
              xmlns:flowable="http://flowable.org/bpmn">
   <process id="order_review" name="订单复核子流程" isExecutable="true">
     <startEvent id="s"/><sequenceFlow id="f0" sourceRef="s" targetRef="t"/>
-    <userTask id="t" name="订单专员复核" flowable:assignee="order_clerk"/>
+    <userTask id="t" name="订单专员复核"/>
     <sequenceFlow id="f1" sourceRef="t" targetRef="e"/><endEvent id="e"/>
   </process></definitions>"#;
 
@@ -102,14 +102,15 @@ const LEGAL_REVIEW: &str = r#"<definitions xmlns="http://www.omg.org/spec/BPMN/2
              xmlns:flowable="http://flowable.org/bpmn">
   <process id="legal_review" name="法务复核子流程" isExecutable="true">
     <startEvent id="s"/><sequenceFlow id="f0" sourceRef="s" targetRef="t"/>
-    <userTask id="t" name="法务顾问复核" flowable:assignee="counsel"/>
+    <userTask id="t" name="法务顾问复核"/>
     <sequenceFlow id="f1" sourceRef="t" targetRef="e"/><endEvent id="e"/>
   </process></definitions>"#;
 
 #[tokio::test]
 async fn serial_multi_mount_runs_two_different_subflows_in_order() {
     let store = InMemoryStore::new();
-    let engine = Engine::new(store.clone());
+    let mut engine = Engine::new(store.clone());
+cmx_flow_tests::install_approval_mixed(&mut engine, &[("order_review", &[cmx_flow_tests::spec("t", "user(order_clerk)").mi("single", "", "", "")]), ("legal_review", &[cmx_flow_tests::spec("t", "user(counsel)").mi("single", "", "", "")]), ("finance_sub", &[cmx_flow_tests::spec("t", "user(cfo)").mi("single", "", "", "")]), ("risk_sub", &[cmx_flow_tests::spec("t", "user(risk_officer)").mi("single", "", "", "")])], &[("t", "")]);
     for xml in [SERIAL_MAIN, ORDER_REVIEW, LEGAL_REVIEW] {
         engine.deploy(compile(xml).unwrap()).unwrap();
     }
@@ -208,7 +209,7 @@ const FINANCE_SUB: &str = r#"<definitions xmlns="http://www.omg.org/spec/BPMN/20
              xmlns:flowable="http://flowable.org/bpmn">
   <process id="finance_sub" name="财务子流程" isExecutable="true">
     <startEvent id="s"/><sequenceFlow id="f0" sourceRef="s" targetRef="t"/>
-    <userTask id="t" name="财务审批" flowable:assignee="cfo"/>
+    <userTask id="t" name="财务审批"/>
     <sequenceFlow id="f1" sourceRef="t" targetRef="e"/><endEvent id="e"/>
   </process></definitions>"#;
 
@@ -216,14 +217,15 @@ const RISK_SUB: &str = r#"<definitions xmlns="http://www.omg.org/spec/BPMN/20100
              xmlns:flowable="http://flowable.org/bpmn">
   <process id="risk_sub" name="风控子流程" isExecutable="true">
     <startEvent id="s"/><sequenceFlow id="f0" sourceRef="s" targetRef="t"/>
-    <userTask id="t" name="风控评估" flowable:assignee="risk_officer"/>
+    <userTask id="t" name="风控评估"/>
     <sequenceFlow id="f1" sourceRef="t" targetRef="e"/><endEvent id="e"/>
   </process></definitions>"#;
 
 #[tokio::test]
 async fn parallel_multi_mount_runs_two_different_subflows_concurrently() {
     let store = InMemoryStore::new();
-    let engine = Engine::new(store.clone());
+    let mut engine = Engine::new(store.clone());
+cmx_flow_tests::install_approval_mixed(&mut engine, &[("order_review", &[cmx_flow_tests::spec("t", "user(order_clerk)").mi("single", "", "", "")]), ("legal_review", &[cmx_flow_tests::spec("t", "user(counsel)").mi("single", "", "", "")]), ("finance_sub", &[cmx_flow_tests::spec("t", "user(cfo)").mi("single", "", "", "")]), ("risk_sub", &[cmx_flow_tests::spec("t", "user(risk_officer)").mi("single", "", "", "")])], &[("t", "")]);
     for xml in [PARALLEL_MAIN, FINANCE_SUB, RISK_SUB] {
         engine.deploy(compile(xml).unwrap()).unwrap();
     }
@@ -351,13 +353,13 @@ const ROUTED_MAIN: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 </definitions>"#;
 
 /// 四个具体子流程：上海一级/二级 + 北京一级/二级，各一个 userTask 标记来源。
-fn concrete_sub(id: &str, name: &str, assignee: &str) -> String {
+fn concrete_sub(id: &str, name: &str, _assignee: &str) -> String {
     format!(
         r#"<definitions xmlns="http://www.omg.org/spec/BPMN/20100524/MODEL"
              xmlns:flowable="http://flowable.org/bpmn">
   <process id="{id}" name="{name}" isExecutable="true">
     <startEvent id="s"/><sequenceFlow id="f0" sourceRef="s" targetRef="t"/>
-    <userTask id="t" name="{name}" flowable:assignee="{assignee}"/>
+    <userTask id="t" name="{name}"/>
     <sequenceFlow id="f1" sourceRef="t" targetRef="e"/><endEvent id="e"/>
   </process></definitions>"#
     )
@@ -367,6 +369,7 @@ fn concrete_sub(id: &str, name: &str, assignee: &str) -> String {
 async fn routed_multi_mount_resolves_two_types_by_org() {
     let store = InMemoryStore::new();
     let mut engine = Engine::new(store.clone());
+cmx_flow_tests::install_approval_mixed(&mut engine, &[("order_review", &[cmx_flow_tests::spec("t", "user(order_clerk)").mi("single", "", "", "")]), ("legal_review", &[cmx_flow_tests::spec("t", "user(counsel)").mi("single", "", "", "")]), ("finance_sub", &[cmx_flow_tests::spec("t", "user(cfo)").mi("single", "", "", "")]), ("risk_sub", &[cmx_flow_tests::spec("t", "user(risk_officer)").mi("single", "", "", "")])], &[("t", "")]);
     engine.deploy(compile(ROUTED_MAIN).unwrap()).unwrap();
     for (id, name, who) in [
         ("sh_tier1", "上海一级复核", "sh_l1"),
@@ -506,6 +509,7 @@ const MULTI_DIM_MAIN: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 async fn multi_mount_different_dimensions_per_mount() {
     let store = InMemoryStore::new();
     let mut engine = Engine::new(store.clone());
+cmx_flow_tests::install_approval_mixed(&mut engine, &[("order_review", &[cmx_flow_tests::spec("t", "user(order_clerk)").mi("single", "", "", "")]), ("legal_review", &[cmx_flow_tests::spec("t", "user(counsel)").mi("single", "", "", "")]), ("finance_sub", &[cmx_flow_tests::spec("t", "user(cfo)").mi("single", "", "", "")]), ("risk_sub", &[cmx_flow_tests::spec("t", "user(risk_officer)").mi("single", "", "", "")])], &[("t", "")]);
     engine.deploy(compile(MULTI_DIM_MAIN).unwrap()).unwrap();
     for (id, name, who) in [
         ("budget_bj", "北京预算子流程", "bj_fin"),

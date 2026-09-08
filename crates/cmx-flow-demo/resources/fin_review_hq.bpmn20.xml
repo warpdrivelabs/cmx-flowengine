@@ -9,9 +9,9 @@
   <bpmn:process id="fin_review_hq" name="总部财务复核" isExecutable="true">
     <bpmn:startEvent id="start" name="进入复核"/>
     <bpmn:sequenceFlow id="f0" sourceRef="start" targetRef="fin1"/>
-    <bpmn:userTask id="fin1" name="财务初审" flowable:assignee="财务专员"/>
+    <bpmn:userTask id="fin1" name="财务初审"/>
     <bpmn:sequenceFlow id="f1" sourceRef="fin1" targetRef="fin2"/>
-    <bpmn:userTask id="fin2" name="财务经理复核" flowable:assignee="财务经理"/>
+    <bpmn:userTask id="fin2" name="财务经理复核"/>
     <bpmn:sequenceFlow id="f2" sourceRef="fin2" targetRef="done"/>
     <bpmn:endEvent id="done" name="复核完成"/>
   </bpmn:process>

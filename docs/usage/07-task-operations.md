@@ -12,11 +12,12 @@
 | 转办 | `POST /tasks/transfer`（taskId 进 body） | 彻底换人（原人退出） | ❌ | `TRANSFER` |
 | 委派 | `POST /tasks/delegate`（taskId 进 body） | 代办不换主 | ❌ | `DELEGATE` |
 | 加签 | `POST /tasks/addsign`（taskId 进 body） | 插入临时办理人 | ❌ | `ADDSIGN_BEFORE/AFTER` |
+| 减签 | `POST /tasks/removesign`（taskId 进 body） | 减某人+连带其下游加签链；被挂起父任务自动恢复 | ❌ | `REMOVESIGN` |
 | 催办 | `POST /tasks/urge`（taskId 进 body） | 提醒办理人（抄送） | ❌ | `URGE` |
 
 > 「取回」在本引擎语义里对应两种：① 多人候选场景的**认领**（claim，从候选池取为己有）；② 管理员**跳转**（jump，把令牌拉回某节点，见 [09](09-operations-and-admin.md)）。日常办理人语境下的「取回待办」即 claim。
 
-台账（`delegations`）统一记录 REJECT/TRANSFER/DELEGATE/ADDSIGN_*/URGE/JUMP，可在实例详情 `delegations` 字段追溯「谁在什么任务上做了什么、为什么」。
+台账（`delegations`）统一记录 REJECT/TRANSFER/DELEGATE/ADDSIGN_*/REMOVESIGN/URGE/JUMP，可在实例详情 `delegations` 字段追溯「谁在什么任务上做了什么、为什么」。
 
 ## 7.2 办结（提交）complete
 
@@ -168,6 +169,25 @@ curl -X POST http://127.0.0.1:8091/api/flow/v1/tasks/<taskId>/addsign \
 
 嵌套示例：张三加签王五 → 王五加签赵六 → 三个未办结（原 + temp1 + temp2）；赵六办结 → temp1 恢复；王五办结 temp1 → 原任务恢复；张三办结 → 完成。
 
+## 7.6b 减签 removesign（移除临时办理人，P0 新增）
+
+加签的逆操作：把某人从加签链上移除，**连带作废其下游加签任务**；被挂起的父任务自动恢复。
+
+```bash
+curl -X POST http://127.0.0.1:8091/api/flow/v1/tasks/removesign \
+  -H 'Content-Type: application/json' \
+  -d '{"taskId":"<tid>", "instanceId":"<iid>", "fromUser":"张三", "toUser":"王五", "reason":"王五休假"}'
+```
+
+请求（camelCase）：`{taskId, instanceId, fromUser, toUser, reason}`——**`reason` 必填**。
+
+语义（对齐 P0/D5）：
+
+- 减 `toUser` + **连带其下游加签链**：如王五再加签过赵六，赵六的临时任务一并作废。
+- 被作废任务按**统一作废口径**保留行：`completed=true` + `delegationState='CANCELED'`，逐条发 `task.canceled[remove_sign]` 事件（见 §7.13）。
+- 被挂起的父任务**自动恢复**（原办理人重新可办，发 `task.reassigned` + `task.assigned`）。
+- 台账记 `REMOVESIGN`；不推进令牌。
+
 ## 7.7 催办 urge
 
 提醒办理人尽快处理，不改流程。
@@ -220,6 +240,8 @@ curl -X POST http://127.0.0.1:8091/api/flow/v1/cc/<ccId>/read
 
 全部支持分页（`page`/`pageSize`）+ 过滤（`keyword`/`definitionKey`/`nodeBpmnId`/`state`）。筛选器选项用 `GET /todos/filters`。字段详见 [06 §6.10](06-rest-api-reference.md)。
 
+> P0 性能口径：待办/已办/抄送分页接口按**页内** `distinct(def_key, org_id)` 批量解析审批配置（表单投影等），非逐行回查。
+
 ## 7.10 审批意见与轨迹
 
 - 办结时带 `comment` → 落 `cmx_flow_task_comment`。
@@ -241,10 +263,28 @@ claim      ──► 不动令牌（只认领）
 transfer   ──► 不动令牌（换人）
 delegate   ──► 不动令牌（代办）
 addsign    ──► 不动令牌（插临时任务，共享令牌）
+removesign ──► 不动令牌（减人+连带作废其下游任务；父任务恢复）
 urge       ──► 不动令牌（发抄送提醒）
 ```
 
 只有 `complete` 推进流程；其余是「谁来办 / 打回重办 / 提醒」的编排，令牌位置不变（reject 除外，它回退）。
+
+## 7.13 任务作废口径（CANCELED，P0）
+
+作废任务**保留行、不物理删**：`completed=true` + `delegationState='CANCELED'`——已办中心可区分「真实办结」与「被作废」，细分原因看 `task.canceled` 事件的 `reason` 与实例级 `delegations` 台账。
+
+作废来源（`task.canceled` reason）：
+
+| reason | 来源 |
+|--------|------|
+| `mi_close` | 或签（ANY）收口后的未办结任务（一票通过即收口） |
+| `remove_sign` | 减签连带（含被减人的下游加签链，见 §7.6b） |
+| `reject_veto` | 驳回一票否决 |
+| `admin` | 管理员干预（如 jump 作废现有待办） |
+| `withdraw` | 撤回 |
+| `terminate` | 终止（cancel / 终止型终点） |
+
+实例视图已暴露作废痕迹：`openTasks[].delegationState` 与实例级 `delegations` 台账；归档侧 `hi_task.delegation_state` 同步记录（见 [09 §9.15](09-operations-and-admin.md)）。
 
 ---
 

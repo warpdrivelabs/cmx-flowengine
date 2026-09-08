@@ -66,6 +66,29 @@ pub enum Error {
     #[error("变量校验未过: {0}")]
     VarValidation(String),
 
+    /// 审批定义提交闸未过（P0）：发起时按生效组织解析，存在缺失审批定义的审批节点。
+    /// 主流程 / 消息启动路径由 app 层映射 400（文案一次列全缺失节点）；
+    /// callActivity 拉起路径由引擎转 mark_subflow_incident（重试重新过闸）。
+    #[error("组织「{org}」尚未配置流程「{def_key}」以下节点的审批定义：{nodes}")]
+    ApprovalGateMissing {
+        /// 生效组织 id。
+        org: String,
+        /// 流程定义 key。
+        def_key: String,
+        /// 缺失配置的节点清单（「bpmn_id(节点名)」顿号连接，一次列全）。
+        nodes: String,
+    },
+
+    /// 审批定义解析后端错误（D1 链失败 / 继承解析底层故障，非「缺配置」）。
+    #[error("审批定义解析失败: {0}")]
+    ApprovalConfig(String),
+
+    /// 并发冲突重试耗尽（P0）：CAS 保存点七处（complete/reject/claim/transfer/delegate/
+    /// addsign/removesign）有限次重载重放后仍 Conflict。app 层映射 biz_err「并发冲突请刷新重试」；
+    /// 未包裹路径的裸 Store(Conflict) 409 映射保留不变。
+    #[error("并发冲突，请刷新后重试: {0}")]
+    ConcurrentConflict(String),
+
     /// 持久化层错误。
     #[error(transparent)]
     Store(#[from] StoreError),

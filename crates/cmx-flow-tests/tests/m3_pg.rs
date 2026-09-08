@@ -22,11 +22,8 @@ const MAJORITY_BPMN: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
   <process id="pg_countersign" name="PG过半会签" isExecutable="true">
     <startEvent id="start"/>
     <sequenceFlow id="s0" sourceRef="start" targetRef="sign"/>
-    <userTask id="sign" name="会签" flowable:assignee="${approver}">
-      <multiInstanceLoopCharacteristics isSequential="false"
-           flowable:collection="approvers" flowable:elementVariable="approver">
-        <completionCondition>${nrOfCompletedInstances/nrOfInstances &gt;= 0.5}</completionCondition>
-      </multiInstanceLoopCharacteristics>
+    <userTask id="sign" name="会签">
+      
     </userTask>
     <sequenceFlow id="s1" sourceRef="sign" targetRef="done"/>
     <endEvent id="done"/>
@@ -103,7 +100,8 @@ async fn pg_countersign_persists_and_recovers_after_restart() {
 
     // —— 进程 1：启动会签，办结 1 个（1/5 < 0.5，未达过半），落库后「退出」 —— //
     let (instance_id, first_task_id) = {
-        let engine = Engine::new(store.clone());
+        let mut engine = Engine::new(store.clone());
+        cmx_flow_tests::install_approval(&mut engine, &[("pg_countersign", &[cmx_flow_tests::spec("sign", "").mi("parallel", "approvers", "approver", "${nrOfCompletedInstances/nrOfInstances &gt;= 0.5}")])]);
         engine.deploy(def.clone()).unwrap();
         let mut vars = Variables::new();
         vars.set("approvers", json!(["a", "b", "c", "d", "e"]));
@@ -139,7 +137,8 @@ async fn pg_countersign_persists_and_recovers_after_restart() {
 
     // —— 进程 2（全新 Engine，模拟重启）：从 PG 恢复，继续办结到过半 —— //
     {
-        let engine2 = Engine::new(store.clone());
+        let mut engine2 = Engine::new(store.clone());
+        cmx_flow_tests::install_approval(&mut engine2, &[("pg_countersign", &[cmx_flow_tests::spec("sign", "").mi("parallel", "approvers", "approver", "${nrOfCompletedInstances/nrOfInstances &gt;= 0.5}")])]);
         engine2.deploy(def.clone()).unwrap();
 
         // 从库恢复快照，取剩余待办。
@@ -202,7 +201,8 @@ async fn pg_cancel_archives_to_history() {
     let store = PgRuntimeStore::new(&db_id);
     store.ensure_schema().await.expect("建表应成功");
     let def = compile(MAJORITY_BPMN).unwrap();
-    let engine = Engine::new(store);
+    let mut engine = Engine::new(store);
+    cmx_flow_tests::install_approval(&mut engine, &[("pg_countersign", &[cmx_flow_tests::spec("sign", "").mi("parallel", "approvers", "approver", "${nrOfCompletedInstances/nrOfInstances &gt;= 0.5}")])]);
     engine.deploy(def).unwrap();
 
     let mut vars = Variables::new();

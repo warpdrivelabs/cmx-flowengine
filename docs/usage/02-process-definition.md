@@ -33,7 +33,7 @@ BPMN XML ──compile()──► ProcessDefinition(节点数组 + 边) ──de
   <bpmn:process id="leave_request" name="请假审批" isExecutable="true">
     <bpmn:startEvent id="start" name="发起"/>
     <bpmn:sequenceFlow id="f1" sourceRef="start" targetRef="review"/>
-    <bpmn:userTask id="review" name="经理审批" flowable:assignee="manager"/>
+    <bpmn:userTask id="review" name="经理审批"/>
     <bpmn:sequenceFlow id="f2" sourceRef="review" targetRef="done"/>
     <bpmn:endEvent id="done" name="结束"/>
   </bpmn:process>
@@ -42,6 +42,7 @@ BPMN XML ──compile()──► ProcessDefinition(节点数组 + 边) ──de
 
 - 有且仅有一个 `startEvent`（none-start）。
 - 每个节点必须有 `id`；`sequenceFlow` 必须有 `sourceRef`/`targetRef`（悬挂引用报 `DanglingReference`）。
+- **审批人不写在 BPMN 上**（P0 节点零审批属性契约，见 §2.18）——须先为该流程配好目标组织的审批定义，发起时提交闸才会放行。
 
 ## 2.3 `<process>` 根
 
@@ -61,7 +62,7 @@ BPMN XML ──compile()──► ProcessDefinition(节点数组 + 边) ──de
 | `startEvent` | `StartEvent` | 否 | 起点，恰好一个 |
 | `endEvent` | `EndEvent` | 否 | 终点，可多个 |
 | `endEvent` + `<terminateEventDefinition>` | `TerminateEndEvent` | 否 | 终止型终点（一票否决全流程） |
-| `userTask` | `UserTask` | **是** | 用户任务（可会签/或签，可挂边界定时器） |
+| `userTask` | `UserTask` | **是** | 用户任务（审批对象由审批定义配置，见 §2.18；可挂边界定时器） |
 | `serviceTask` | `ServiceTask` | 否 | 服务任务（调 delegate；失败转 Incident） |
 | `businessRuleTask` | `BusinessRuleTask` | 否 | 业务规则任务（跑决策表） |
 | `exclusiveGateway` | `ExclusiveGateway` | 否 | 排他网关（择一） |
@@ -117,6 +118,8 @@ BPMN XML ──compile()──► ProcessDefinition(节点数组 + 边) ──de
 | 相关变量 | 事件 `@correlationVar`（如 `cmx:correlationVar`），非空才记 |
 
 ## 2.6 用户任务 userTask（最核心）
+
+> **⚠ P0 起（2026-09-07）本节审批属性全部废弃**——「节点零审批属性」是新契约：编译器**直接忽略** `assignee` / `candidateUsers` / `candidateGroups` / `candidates` / `cc` / `formKey` / `formMode` / `formFields` / 多实例会签标记等全部审批属性。审批对象改由**审批定义**（流程 `def_key` × 组织 `org_id` 维度的版本化配置文档）配置，见 §2.18 与 [04 §4.10](04-organization-and-identity.md)。下文保留为历史行为参考（读存量旧 BPMN 时用）。
 
 ```xml
 <bpmn:userTask id="review" name="部门审批"
@@ -361,7 +364,7 @@ curl http://127.0.0.1:8091/api/flow/v1/definitions
 
 ## 2.15 完整示例：信用额度审批（credit_approval）
 
-综合 serviceTask + userTask + 排他网关 + 条件边 + default 的真实种子流程：
+综合 serviceTask + userTask + 排他网关 + 条件边 + default 的真实种子流程（存量种子，userTask 上的 `flowable:assignee` 是旧契约遗留——P0 编译器忽略，实际审批人以该组织的审批定义为准）：
 
 ```xml
 <?xml version="1.0" encoding="UTF-8"?>
@@ -402,6 +405,8 @@ curl http://127.0.0.1:8091/api/flow/v1/definitions
 
 会签（并行多实例）+ 或签（顺序多实例）的定义语法：
 
+> ⚠ P0 起会签/或签不再由 BPMN 多实例标记声明，改由审批定义 `mode`（`ANY` / `PARALLEL_COUNTERSIGN` / `SEQUENTIAL_COUNTERSIGN`）+ `collectionVar` / `elementVar` / `completionCondition` 配置（见 [04 §4.10](04-organization-and-identity.md)）。本节 `<multiInstanceLoopCharacteristics>` 语法保留为历史参考（编译器忽略）。
+
 ```xml
 <bpmn:userTask id="finance_sign" name="财务会签" flowable:assignee="${approver}">
   <bpmn:multiInstanceLoopCharacteristics isSequential="false"
@@ -441,6 +446,28 @@ curl -X POST http://127.0.0.1:8091/api/flow/v1/instances \
 ## 2.17 完整示例：限时审批（边界定时器）
 
 见 §2.10 的 `timed_approval`——经理审批挂 20s 非中断催办 + 30s 中断升级两个边界定时器。
+
+## 2.18 审批定义抽离（P0 · 节点零审批属性契约）
+
+**2026-09-07 起，审批配置从 BPMN 抽离为独立实体「审批定义」**——组织 × 流程二维度的版本化配置文档。BPMN 节点上的全部审批属性（`flowable:assignee` / `candidateUsers` / `candidateGroups`、`cmx:approval`、`cmx:candidates` / `cmx:cc`、`formKey` / `formMode` / `formFields`、多实例会签标记等）**全部废弃，编译器直接忽略**——节点零审批属性是新契约。审批人不再是流程模板的一部分：同一份定义跨组织共享，各组织审批各自配置（子组织缺省继承上级）。
+
+### 模型速览
+
+- 一条审批定义 =（流程 `def_key` × 组织 `org_id`）的**整体配置文档**，内容 `{nodes:{<bpmn_id>: NodeApproval}}`（含 mode 会签/或签、办理对象、空审批人策略、表单绑定、抄送）。
+- 双表版本化，落**租户运行态库**（与 `cmx_flow_*` 同库）：`cmx_flow_approval_def`（PK `(def_key, org_id)` + `active_version` 激活指针）、`cmx_flow_approval_def_version`（内容 JSONB 全量快照，`UNIQUE(def_key, org_id, version)`）。
+- 保存即整体落新版本并激活；版本列表即修改记录，可激活历史版本**回滚**。
+- NodeApproval 结构 / 继承解析（`resolve_by_ancestry`）/ 运行语义详见 [04 §4.10–4.12](04-organization-and-identity.md)；REST 十端点见 [06 §6.7](06-rest-api-reference.md)。
+
+### 对流程定义工作的含义
+
+| 变化 | 说明 |
+|------|------|
+| userTask 只留 `id` / `name` | 审批人、会签/或签、表单绑定、抄送全部走审批定义 |
+| 发起前置校验 | **提交闸**：发起时逐节点解析审批定义，缺一即 400（见 [06 §6.8](06-rest-api-reference.md)） |
+| 旧 BPMN 剥离 | 存量流程用 `scripts/strip_bpmn_approval.py` 剥离审批属性（输出审批定义注册清单），再按清单补配审批定义 |
+| 迁移 DDL | `cmx-container/docs/sql/v2/biz/migrations/20260907_001_流程审批定义抽离.up.sql`（双表）+ `20260907_002_hi_task归档时机扩展与作废标记.up.sql`（`hi_task.delegation_state` + `mi_scope.approval` 列） |
+
+配置入口：门户菜单「流程管理 → 审批定义」三区工作台（组织树 → 流程 → 只读画布 coverage 标注 → 逐节点配置 → 保存 diff 确认 → 版本审计/回滚）。
 
 ---
 

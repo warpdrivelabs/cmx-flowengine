@@ -26,6 +26,8 @@ fn stripped(snapshot: &InstanceSnapshot) -> InstanceSnapshot {
     s.pending_subs.clear();
     s.pending_activities.clear();
     s.pending_var_changes.clear();
+    s.pending_auto_pass.clear();
+    s.pending_canceled.clear();
     s
 }
 

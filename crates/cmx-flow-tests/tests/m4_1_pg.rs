@@ -24,7 +24,7 @@ const ROLE_BPMN: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
   <process id="pg_role_approve" name="PG角色审批" isExecutable="true">
     <startEvent id="start"/>
     <sequenceFlow id="s0" sourceRef="start" targetRef="review"/>
-    <userTask id="review" name="财务审批" flowable:candidateGroups="m4_finance"/>
+    <userTask id="review" name="财务审批"/>
     <sequenceFlow id="s1" sourceRef="review" targetRef="done"/>
     <endEvent id="done"/>
   </process>
@@ -123,6 +123,7 @@ async fn pg_role_resolves_to_candidate_pool_and_claim() {
 
     let def = compile(ROLE_BPMN).unwrap();
     let mut engine = Engine::new(store);
+    cmx_flow_tests::install_approval(&mut engine, &[("pg_role_approve", &[cmx_flow_tests::spec("review", "role(m4_finance)").mi("single", "", "", "")])]);
     engine.set_resolver(Arc::new(PgIamAssigneeResolver::new(&db_id)));
     engine.deploy(def).unwrap();
 

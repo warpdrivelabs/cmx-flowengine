@@ -19,7 +19,7 @@ const CATCH_BPMN: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
   <process id="wait_payment" name="等待付款" isExecutable="true">
     <startEvent id="start"/>
     <sequenceFlow id="s0" sourceRef="start" targetRef="submit"/>
-    <userTask id="submit" name="提交申请" flowable:assignee="申请人"/>
+    <userTask id="submit" name="提交申请"/>
     <sequenceFlow id="s1" sourceRef="submit" targetRef="wait_pay"/>
     <intermediateCatchEvent id="wait_pay" name="等待付款确认">
       <messageEventDefinition messageRef="payment_confirmed"/>
@@ -38,7 +38,7 @@ const START_BPMN: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
       <messageEventDefinition messageRef="order_received"/>
     </startEvent>
     <sequenceFlow id="s0" sourceRef="start" targetRef="approve"/>
-    <userTask id="approve" name="审批" flowable:assignee="审批人"/>
+    <userTask id="approve" name="审批"/>
     <sequenceFlow id="s1" sourceRef="approve" targetRef="done"/>
     <endEvent id="done"/>
   </process>
@@ -52,7 +52,8 @@ fn build_engine(bpmn: &str) -> (Engine<InMemoryStore>, InMemoryStore) {
     let store = InMemoryStore::new();
     let clock = TestClock::new(t0());
     let def = compile(bpmn).expect("应能编译");
-    let engine = Engine::with_clock(store.clone(), Arc::new(clock));
+    let mut engine = Engine::with_clock(store.clone(), Arc::new(clock));
+    cmx_flow_tests::install_approval(&mut engine, &[("wait_payment", &[cmx_flow_tests::spec("submit", "user(申请人)").mi("single", "", "", "")]), ("order_approval", &[cmx_flow_tests::spec("approve", "user(审批人)").mi("single", "", "", "")])]);
     engine.deploy(def).expect("部署成功");
     (engine, store)
 }
@@ -150,8 +151,9 @@ async fn a2_deploy_writes_start_subscription() {
     let store = InMemoryStore::new();
     let clock = TestClock::new(t0());
     let def = compile(START_BPMN).expect("应能编译");
-    let engine = Engine::with_clock(store.clone(), Arc::new(clock));
+    let mut engine = Engine::with_clock(store.clone(), Arc::new(clock));
 
+    cmx_flow_tests::install_approval(&mut engine, &[("wait_payment", &[cmx_flow_tests::spec("submit", "user(申请人)").mi("single", "", "", "")]), ("order_approval", &[cmx_flow_tests::spec("approve", "user(审批人)").mi("single", "", "", "")])]);
     // deploy_and_subscribe 写 Start 订阅。
     engine
         .deploy_and_subscribe(def, "default")
@@ -173,7 +175,8 @@ async fn a2_start_by_message_launches_instance() {
     let store = InMemoryStore::new();
     let clock = TestClock::new(t0());
     let def = compile(START_BPMN).expect("应能编译");
-    let engine = Engine::with_clock(store.clone(), Arc::new(clock));
+    let mut engine = Engine::with_clock(store.clone(), Arc::new(clock));
+    cmx_flow_tests::install_approval(&mut engine, &[("wait_payment", &[cmx_flow_tests::spec("submit", "user(申请人)").mi("single", "", "", "")]), ("order_approval", &[cmx_flow_tests::spec("approve", "user(审批人)").mi("single", "", "", "")])]);
     engine.deploy_and_subscribe(def, "default").await.unwrap();
 
     // start_by_message 按消息名找定义，发起实例。
@@ -194,8 +197,9 @@ async fn a2_start_by_message_launches_instance() {
 async fn a2_redeploy_is_idempotent() {
     let store = InMemoryStore::new();
     let clock = TestClock::new(t0());
-    let engine = Engine::with_clock(store.clone(), Arc::new(clock));
+    let mut engine = Engine::with_clock(store.clone(), Arc::new(clock));
 
+    cmx_flow_tests::install_approval(&mut engine, &[("wait_payment", &[cmx_flow_tests::spec("submit", "user(申请人)").mi("single", "", "", "")]), ("order_approval", &[cmx_flow_tests::spec("approve", "user(审批人)").mi("single", "", "", "")])]);
     // 部署两次 → 只保留最新（delete_start_subscriptions_by_def + 重写）。
     let def1 = compile(START_BPMN).expect("应能编译");
     engine.deploy_and_subscribe(def1, "default").await.unwrap();

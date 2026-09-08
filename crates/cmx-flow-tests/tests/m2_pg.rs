@@ -19,8 +19,8 @@ const PARALLEL_BPMN: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
     <parallelGateway id="fork"/>
     <sequenceFlow id="s1" sourceRef="fork" targetRef="finance"/>
     <sequenceFlow id="s2" sourceRef="fork" targetRef="legal"/>
-    <userTask id="finance" name="财务审批" flowable:assignee="cfo"/>
-    <userTask id="legal" name="法务审批" flowable:assignee="counsel"/>
+    <userTask id="finance" name="财务审批"/>
+    <userTask id="legal" name="法务审批"/>
     <sequenceFlow id="s3" sourceRef="finance" targetRef="join"/>
     <sequenceFlow id="s4" sourceRef="legal" targetRef="join"/>
     <parallelGateway id="join"/>
@@ -66,7 +66,8 @@ async fn pg_parallel_fork_join_and_history() {
     store.ensure_schema().await.expect("建表应成功");
 
     let def = compile(PARALLEL_BPMN).unwrap();
-    let engine = Engine::new(store);
+    let mut engine = Engine::new(store);
+    cmx_flow_tests::install_approval(&mut engine, &[("pg_parallel_sign", &[cmx_flow_tests::spec("finance", "user(cfo)").mi("single", "", "", ""), cmx_flow_tests::spec("legal", "user(counsel)").mi("single", "", "", "")])]);
     engine.deploy(def).unwrap();
 
     // 启动 → fork 出两个并行任务。

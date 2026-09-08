@@ -19,7 +19,7 @@ const VETO_FLOW: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
     <parallelGateway id="fork"/>
     <sequenceFlow id="s1" sourceRef="fork" targetRef="approve"/>
     <sequenceFlow id="s2" sourceRef="fork" targetRef="term"/>
-    <userTask id="approve" name="部门审批" flowable:assignee="mgr"/>
+    <userTask id="approve" name="部门审批"/>
     <sequenceFlow id="s3" sourceRef="approve" targetRef="done"/>
     <endEvent id="done"/>
     <endEvent id="term">
@@ -38,7 +38,7 @@ const NORMAL_FLOW: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
     <parallelGateway id="fork"/>
     <sequenceFlow id="s1" sourceRef="fork" targetRef="approve"/>
     <sequenceFlow id="s2" sourceRef="fork" targetRef="e2"/>
-    <userTask id="approve" name="部门审批" flowable:assignee="mgr"/>
+    <userTask id="approve" name="部门审批"/>
     <sequenceFlow id="s3" sourceRef="approve" targetRef="done"/>
     <endEvent id="done"/>
     <endEvent id="e2"/>
@@ -47,7 +47,8 @@ const NORMAL_FLOW: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 
 fn engine_with(xml: &str) -> (Engine<InMemoryStore>, InMemoryStore) {
     let store = InMemoryStore::new();
-    let engine = Engine::new(store.clone());
+    let mut engine = Engine::new(store.clone());
+    cmx_flow_tests::install_approval(&mut engine, &[("veto_flow", &[cmx_flow_tests::spec("approve", "user(mgr)").mi("single", "", "", "")]), ("normal_flow", &[cmx_flow_tests::spec("approve", "user(mgr)").mi("single", "", "", "")])]);
     engine.deploy(compile(xml).expect("编译")).expect("部署");
     (engine, store)
 }

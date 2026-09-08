@@ -83,6 +83,20 @@
       "details": "native_pages 流程定义工作台（流程设计工作台副本，20260902）：由流程定义管理页的工作台/新建入口打开，initialContext 带 definitionKey/groupId 预填；与原版唯一差异是 explorer 不渲染定义列表，仅保留画布结构大纲 + 属性区。",
       "sourceType": "js",
       "relPath": "flow/definition-workbench.js"
+    },
+    {
+      "id": "portal.flow.approval-def-list",
+      "name": "审批定义",
+      "details": "native_pages 审批定义列表页（两级入口第一级）：左生效组织树（cmx-web-treeview + 过滤）、右已发布流程表格（关键字查询 + 行内「审批定义」入口）；点「审批定义」经 openNode 打开独立配置页 portal.flow.approval-def-config（initialContext 传 orgId/defKey）。",
+      "sourceType": "js",
+      "relPath": "flow/approval-def-list.js"
+    },
+    {
+      "id": "portal.flow.approval-def-config",
+      "name": "审批定义配置页",
+      "details": "native_pages 审批定义配置页（第二级，由列表页动态打开、不进菜单）：顶栏（返回/组织机构/流程名称/版本/修改记录/删除/悬空对账/保存）+ bpmn-js 只读画布（无 DI 时按流程结构自动分层布局注入）+ 右侧「基本属性/审批对象」面板；保存整体新版本+激活并广播 cmx-approval-defs-changed。",
+      "sourceType": "js",
+      "relPath": "flow/approval-def-config.js"
     }
   ]
 }

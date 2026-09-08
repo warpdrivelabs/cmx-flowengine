@@ -23,7 +23,7 @@
                       flowable:delegateExpression="${calcDaysDelegate}"/>
     <bpmn:sequenceFlow id="f_calc_review" sourceRef="calc" targetRef="review"/>
 
-    <bpmn:userTask id="review" name="经理审批" flowable:assignee="manager"/>
+    <bpmn:userTask id="review" name="经理审批"/>
     <bpmn:sequenceFlow id="f_review_gw" sourceRef="review" targetRef="gw"/>
 
     <bpmn:exclusiveGateway id="gw" name="是否需总监审批" default="f_gw_done"/>
@@ -33,7 +33,7 @@
     </bpmn:sequenceFlow>
     <bpmn:sequenceFlow id="f_gw_done" sourceRef="gw" targetRef="done"/>
 
-    <bpmn:userTask id="director" name="总监审批" flowable:assignee="director"/>
+    <bpmn:userTask id="director" name="总监审批"/>
     <bpmn:sequenceFlow id="f_director_done" sourceRef="director" targetRef="done"/>
 
     <bpmn:endEvent id="done" name="审批结束"/>

@@ -81,6 +81,8 @@ fn snap(id: &str) -> InstanceSnapshot {
         pending_subs: vec![],
         pending_activities: vec![],
         pending_var_changes: vec![],
+        pending_auto_pass: vec![],
+        pending_canceled: vec![],
     }
 }
 

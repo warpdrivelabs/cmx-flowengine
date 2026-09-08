@@ -24,18 +24,15 @@ use crate::variables::Variables;
 /// 命中策略。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+#[derive(Default)]
 pub enum HitPolicy {
     /// 首个命中的规则即止（对齐 DMN FIRST）——审批矩阵常用（规则按优先序排列）。
+    #[default]
     First,
     /// 收集所有命中规则，依次应用输出（后者覆盖同名 output）（对齐 DMN COLLECT 的简化）。
     Collect,
 }
 
-impl Default for HitPolicy {
-    fn default() -> Self {
-        HitPolicy::First
-    }
-}
 
 /// 一条规则：对每个输入的条件表达式 + 命中后写回的输出。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

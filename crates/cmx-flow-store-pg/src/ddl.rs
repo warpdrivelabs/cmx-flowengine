@@ -85,9 +85,12 @@ pub const DDL_STATEMENTS: &[&str] = &[
         collection           JSONB        NOT NULL DEFAULT '[]'::jsonb,
         element_var          VARCHAR(128),
         completion_condition VARCHAR(512),
-        finished             BOOLEAN      NOT NULL DEFAULT FALSE
+        finished             BOOLEAN      NOT NULL DEFAULT FALSE,
+        approval             JSONB
     )"#,
     "CREATE INDEX IF NOT EXISTS idx_cmx_flow_mi_scope_instance ON cmx_flow_mi_scope (instance_id)",
+    // —— P0：审批配置域级快照（串行懒展开不回查配置；存量域 NULL=不支持懒展开恢复）——
+    "ALTER TABLE cmx_flow_mi_scope ADD COLUMN IF NOT EXISTS approval JSONB",
     // —— 定时器作业表（M2.5：边界定时器到期表；随快照全删重插，与令牌同生命周期） —— //
     r#"CREATE TABLE IF NOT EXISTS cmx_flow_job (
         id               VARCHAR(64)  PRIMARY KEY,
@@ -176,10 +179,13 @@ pub const DDL_STATEMENTS: &[&str] = &[
         created_at    TIMESTAMPTZ  NOT NULL,
         completed_at  TIMESTAMPTZ,
         duration_ms   BIGINT,
+        delegation_state VARCHAR(16),
         archived_at   TIMESTAMPTZ  NOT NULL
     )"#,
     "CREATE INDEX IF NOT EXISTS idx_cmx_flow_hi_task_instance ON cmx_flow_hi_task (instance_id)",
     "CREATE INDEX IF NOT EXISTS idx_cmx_flow_hi_task_assignee ON cmx_flow_hi_task (assignee)",
+    // —— P0/D8：作废标记列（CANCELED 覆盖中间委托态；已办列表「已作废」标注载体）——
+    "ALTER TABLE cmx_flow_hi_task ADD COLUMN IF NOT EXISTS delegation_state VARCHAR(16)",
     // —— 子流程组织绑定表（M5.2：逻辑 key + 组织 → 具体子流程定义；定义态配置，非实例聚合） —— //
     r#"CREATE TABLE IF NOT EXISTS cmx_flow_subflow_binding (
         id                    VARCHAR(64)  PRIMARY KEY,

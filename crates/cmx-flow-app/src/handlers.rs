@@ -12,6 +12,8 @@
 use axum::Json;
 use serde::Deserialize;
 use serde_json::{Value, json};
+use std::collections::HashMap;
+use cmx_flow_model::ApprovalResolver as _;
 
 use crate::resp::{ApiResp, FlowError, Result};
 
@@ -166,6 +168,137 @@ async fn emit_reassigned(rt: &FlowRuntime, instance_id: &str, task_id: &str, to_
     .await;
 }
 
+/// emit 一批 task.canceled（P0：ExecutionResult.canceled_tasks 透出——或签收口/驳回否决/
+/// 减签/终止/撤回统一作废口径；payload.reason 供已办「已作废」细分推导）。
+async fn emit_task_canceled(rt: &FlowRuntime, result: &cmx_flow_engine::ExecutionResult) {
+    if result.canceled_tasks.is_empty() {
+        return;
+    }
+    let loaded = rt.engine.store().load_snapshot(&result.instance_id).await.ok();
+    let (def_key, biz_key, system_id) = loaded
+        .as_ref()
+        .map(|snap| {
+            (
+                Some(snap.instance.definition_key.clone()),
+                snap.instance.business_key.clone(),
+                snap.instance.system_id.clone(),
+            )
+        })
+        .unwrap_or((None, None, None));
+    let ts = now_rfc3339();
+    let events = result
+        .canceled_tasks
+        .iter()
+        .map(|c| {
+            FlowEvent::new(FlowEventKind::TaskCanceled, &result.instance_id, ts.clone())
+                .definition_key(def_key.clone())
+                .business_key(biz_key.clone())
+                .system_id(system_id.clone())
+                .task(Some(c.task_id.clone()), None)
+                .reason(Some(c.reason.as_str().to_string()))
+        })
+        .collect();
+    publish_events(rt, events).await;
+}
+
+/// emit 一条 task.assigned（P0 任务监听器最小面：任务落定办理人即发——claim/transfer/
+/// delegate/addsign/removesign 五 handler；assignee = 落定后办理人）。
+async fn emit_task_assigned(rt: &FlowRuntime, instance_id: &str, task_id: &str, assignee: &str) {
+    let loaded = rt.engine.store().load_snapshot(instance_id).await.ok();
+    let (node, def_key, biz_key, system_id) = loaded
+        .as_ref()
+        .map(|snap| {
+            let node = snap
+                .tasks
+                .iter()
+                .find(|t| t.id == task_id)
+                .map(|t| t.node_bpmn_id.clone());
+            (
+                node,
+                Some(snap.instance.definition_key.clone()),
+                snap.instance.business_key.clone(),
+                snap.instance.system_id.clone(),
+            )
+        })
+        .unwrap_or((None, None, None, None));
+    publish_event(
+        rt,
+        FlowEvent::new(FlowEventKind::TaskAssigned, instance_id, now_rfc3339())
+            .definition_key(def_key)
+            .business_key(biz_key)
+            .system_id(system_id)
+            .task(Some(task_id.to_string()), node)
+            .assignee(Some(assignee.to_string())),
+    )
+    .await;
+}
+
+/// P0 auto_pass 留痕合成：任务创建即办结，不进引擎既有 emit 通路——由 app 层依
+/// `ExecutionResult.auto_passed` 合成补发 created+completed 各一条，并补写
+/// APPROVE_AUTO 意见（引擎不持有 comment 表，对齐 diff-then-emit 模式）：
+/// decision='APPROVE_AUTO'，comment 结构化 JSON 分得清自动通过原因、回得出「本应派给谁」。
+async fn emit_auto_pass(rt: &FlowRuntime, result: &cmx_flow_engine::ExecutionResult) {
+    if result.auto_passed.is_empty() {
+        return;
+    }
+    let loaded = rt.engine.store().load_snapshot(&result.instance_id).await.ok();
+    let (def_key, biz_key, system_id, org_source, def_version) = loaded
+        .as_ref()
+        .map(|snap| {
+            (
+                Some(snap.instance.definition_key.clone()),
+                snap.instance.business_key.clone(),
+                snap.instance.system_id.clone(),
+                snap.instance.variables.to_json().get("__orgSource").cloned(),
+                snap.instance.definition_version,
+            )
+        })
+        .unwrap_or((None, None, None, None, None));
+    let ts = now_rfc3339();
+    let mut events = Vec::new();
+    for ap in &result.auto_passed {
+        for kind in [FlowEventKind::TaskCreated, FlowEventKind::TaskCompleted] {
+            events.push(
+                FlowEvent::new(kind, &result.instance_id, ts.clone())
+                    .definition_key(def_key.clone())
+                    .business_key(biz_key.clone())
+                    .system_id(system_id.clone())
+                    .task(Some(ap.task_id.clone()), Some(ap.node_bpmn_id.clone()))
+                    .assignee(Some("system".to_string())),
+            );
+        }
+        // 意见补写（失败仅告警 + 计数：意见是审计旁路，不回滚自动通过）。
+        let reason_str = match ap.reason {
+            cmx_flow_model::AutoPassReason::SelfApproval => "self_approval",
+            cmx_flow_model::AutoPassReason::EmptyAuto => "empty_auto",
+        };
+        let detail = json!({
+            "reason": reason_str,
+            "resolved": ap.resolved,
+            "resolvedFromOrg": ap.resolved_from_org,
+            "orgSource": org_source,
+            "defVersion": def_version,
+        });
+        if let Err(e) = crate::biz_link::insert_task_comment(
+            rt,
+            &result.instance_id,
+            &ap.task_id,
+            &ap.node_bpmn_id,
+            Some("system".to_string()),
+            Some("system".to_string()),
+            None,
+            Some("APPROVE_AUTO".to_string()),
+            Some(detail.to_string()),
+        )
+        .await
+        {
+            SIDE_EFFECT_ERRORS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            tracing::warn!(instance = %result.instance_id, task = %ap.task_id, error = %e, "auto_pass 意见补写失败（自动通过不受影响）");
+        }
+    }
+    publish_events(rt, events).await;
+}
+
 // ————————————————————— 错误桥 —————————————————————
 
 /// 旁路写失败计数（009-2 随批次 1 合并改造）：业务成功但旁路留痕/补偿失败（意见留痕、
@@ -176,8 +309,20 @@ pub static SIDE_EFFECT_ERRORS: std::sync::atomic::AtomicU64 = std::sync::atomic:
 fn engine_err(e: cmx_flow_engine::Error) -> FlowError {
     // 技术债 007：并发覆盖冲突 → HTTP 409（fail-fast 语义与 400 同理，R28）——
     // 「实例已被并发推进」是接入方可理解、可重试的明确状态，不淹没在 200+code=1 里。
+    // 仅对**未包裹**路径保留 409：CAS 七处的残余冲突已被引擎转分类（见下），不再走到这里。
     if let cmx_flow_engine::Error::Store(cmx_flow_model::StoreError::Conflict(msg)) = &e {
         return FlowError::conflict(format!("CONCURRENCY_CONFLICT: {msg}"));
+    }
+    // P0：CAS 重试耗尽的残余冲突 → 业务错误（前端统一提示「并发冲突请刷新重试」，
+    // 与 409 形态文案对齐；不引入新状态码、不动 cmx-engine-kit）。
+    if let cmx_flow_engine::Error::ConcurrentConflict(msg) = &e {
+        return crate::resp::biz_err(format!("并发冲突，请刷新后重试（{msg}）"));
+    }
+    // P0：提交闸未过（主流程/消息启动路径）→ 400，文案一次列全缺失节点。
+    if let cmx_flow_engine::Error::ApprovalGateMissing { org, def_key, nodes } = &e {
+        return FlowError::bad_request(format!(
+            "组织「{org}」尚未配置流程「{def_key}」以下节点的审批定义：{nodes}（请在【流程管理 → 审批定义】工作台配置）"
+        ));
     }
     crate::resp::biz_err(e.to_string())
 }
@@ -313,6 +458,11 @@ fn ensure_ops_access(action: &str) -> Result<()> {
         )));
     }
     Ok(())
+}
+
+/// [`ensure_ops_access`] 的 pub 门（审批定义域 handlers 复用同一运维角色族）。
+pub fn ensure_ops_access_pub(action: &str) -> Result<()> {
+    ensure_ops_access(action)
 }
 
 /// 变量操纵类端点的 system 归属（X2-7）：correlate/set-variables/async-jobs 等「向实例
@@ -1147,8 +1297,12 @@ pub async fn start_instance(
     }
 
     // 出站 webhook：实例已发起 + 每个初始待办任务已创建。
+    // P0：auto_pass（空策略/自审）合成的 created+completed 事件与 APPROVE_AUTO 意见补写、
+    // 发起段可能的作废任务（罕见：起始段即收口的域）事件。
     emit_instance_event(&rt, FlowEventKind::InstanceStarted, &result.instance_id).await;
     emit_task_events(&rt, FlowEventKind::TaskCreated, &result).await;
+    emit_auto_pass(&rt, &result).await;
+    emit_task_canceled(&rt, &result).await;
 
     load_view(&rt, &result.instance_id).await
 }
@@ -1236,12 +1390,14 @@ pub async fn cancel_instance(
             }
         }
     }
-    rt.engine
+    let exec = rt
+        .engine
         .cancel_process(&id, req.reason)
         .await
         .map_err(engine_err)?;
-    // 出站 webhook：实例已终止（撤单/取消）。
+    // 出站 webhook：实例已终止（撤单/取消）+ P0 作废任务（admin）事件。
     emit_instance_event(&rt, FlowEventKind::InstanceTerminated, &id).await;
+    emit_task_canceled(&rt, &exec).await;
     load_view(&rt, &id).await
 }
 
@@ -1295,6 +1451,8 @@ pub async fn withdraw_instance(
         .map_err(engine_err)?;
     // 取回落点的新任务归发起人 → 发一条 task.reassigned 事件（供待办刷新）。
     emit_task_events(&rt, FlowEventKind::TaskReassigned, &result).await;
+    // P0：被撤回作废的任务（withdraw）事件 + 回派任务 assigned。
+    emit_task_canceled(&rt, &result).await;
     load_view(&rt, &id).await
 }
 
@@ -1658,15 +1816,25 @@ pub async fn delete_form_binding(
     {
         let rt = flow().await?;
         let defs = rt.definitions.read().await;
-        let referencing: Vec<String> = defs
-            .iter()
-            .filter(|d| d.nodes.iter().any(|n| {
-                matches!(&n.kind,
-                    cmx_flow_model::NodeKind::UserTask(ut)
-                        if ut.form_key.as_deref() == Some(req.form_key.as_str()))
-            }))
-            .map(|d| d.key.clone())
-            .collect();
+        // P0：formKey 引用源已从 BPMN 节点属性迁到审批定义（nodes[*].form.formKey）——
+        // 扫描已装载定义对应的审批定义内容（active，页内 def 数量有界）。
+        let mut referencing: Vec<String> = Vec::new();
+        for d in defs.iter() {
+            let mut referenced = false;
+            for org_row in crate::approval::referenced_orgs(&d.key).await.unwrap_or_default() {
+                if let Ok(Some(content)) = crate::approval::active_content_pub(&d.key, &org_row).await
+                    && content.nodes.values().any(|n| {
+                        n.form.as_ref().and_then(|f| f.form_key.as_deref()) == Some(req.form_key.as_str())
+                    })
+                {
+                    referenced = true;
+                    break;
+                }
+            }
+            if referenced {
+                referencing.push(d.key.clone());
+            }
+        }
         if !referencing.is_empty() {
             return Err(FlowError::bad_request(format!(
                 "FORM_KEY_REFERENCED: 表单 {} 仍被流程定义引用: {}；请先解除定义中的表单绑定",
@@ -1785,7 +1953,8 @@ pub async fn complete_task(
         .await
         .map(|s| s.instance.variables)
         .unwrap_or_else(|_| Variables::from_json(json!({})));
-    rt.engine
+    let exec = rt
+        .engine
         .complete_task(&req.instance_id, &task_id, vars)
         .await
         .map_err(engine_err)?;
@@ -1833,15 +2002,21 @@ pub async fn complete_task(
         let def_key = snap.as_ref().map(|s| s.instance.definition_key.clone());
         let biz_key = snap.as_ref().and_then(|s| s.instance.business_key.clone());
         let system_id = snap.as_ref().and_then(|s| s.instance.system_id.clone());
-        publish_event(
-            &rt,
-            FlowEvent::new(FlowEventKind::TaskCompleted, &req.instance_id, now_rfc3339())
-                .definition_key(def_key.clone())
-                .business_key(biz_key.clone())
-                .system_id(system_id.clone())
-                .task(Some(task_id.clone()), Some(node_bpmn_id.clone())),
-        )
-        .await;
+        // P0：并发双击幂等成功（他人已真实办结）不重发 task.completed（防订阅方重复计数）。
+        if !exec.idempotent_replay {
+            publish_event(
+                &rt,
+                FlowEvent::new(FlowEventKind::TaskCompleted, &req.instance_id, now_rfc3339())
+                    .definition_key(def_key.clone())
+                    .business_key(biz_key.clone())
+                    .system_id(system_id.clone())
+                    .task(Some(task_id.clone()), Some(node_bpmn_id.clone())),
+            )
+            .await;
+        }
+        // P0：auto_pass 合成事件 + APPROVE_AUTO 意见；本段作废任务（或签收口连带等）事件。
+        emit_auto_pass(&rt, &exec).await;
+        emit_task_canceled(&rt, &exec).await;
         if let Some(snap) = snap {
             use cmx_flow_model::InstanceState;
             if snap.instance.state == InstanceState::Completed {
@@ -1895,6 +2070,8 @@ pub async fn claim_task(
         .claim_task(&req.instance_id, &task_id, &req.user_id)
         .await
         .map_err(engine_err)?;
+    // P0：task.assigned（任务监听器最小面）——落定办理人即发。
+    emit_task_assigned(&rt, &req.instance_id, &task_id, &req.user_id).await;
     load_view(&rt, &req.instance_id).await
 }
 
@@ -1935,6 +2112,8 @@ pub async fn transfer_task(
         .await
         .map_err(engine_err)?;
     emit_reassigned(&rt, &req.instance_id, &task_id, &req.to_user).await;
+    // P0：task.assigned（转办落定新办理人）。
+    emit_task_assigned(&rt, &req.instance_id, &task_id, &req.to_user).await;
     load_view(&rt, &req.instance_id).await
 }
 
@@ -1989,7 +2168,8 @@ pub async fn reject_task(
     let node_bpmn_id = crate::biz_link::task_node_bpmn_id(&rt, &req.instance_id, &task_id)
         .await
         .unwrap_or_default();
-    rt.engine
+    let exec = rt
+        .engine
         .reject_task(
             &req.instance_id,
             &task_id,
@@ -2000,6 +2180,8 @@ pub async fn reject_task(
         )
         .await
         .map_err(engine_err)?;
+    // P0：域内一票否决连带作废的任务（reject_veto）事件透出。
+    emit_task_canceled(&rt, &exec).await;
     // 意见留痕（与 complete 对称）：退回意见/办理人也进 cmx_flow_task_comment，
     // 否则审批历史缺退回环节（业务封装端点 return 的 reason 在此落库）。
     if req.reason.is_some() || req.from_user.is_some() {
@@ -2210,10 +2392,13 @@ pub async fn jump_instance(
     ensure_ops_access("跳转实例")?;
     ensure_instance_system(&instance_id, "跳转实例").await?;
     let rt = flow().await?;
-    rt.engine
+    let exec = rt
+        .engine
         .jump_to(&instance_id, &req.target_bpmn_id, req.reason.as_deref())
         .await
         .map_err(engine_err)?;
+    // P0：被跳过作废的任务（admin）事件透出。
+    emit_task_canceled(&rt, &exec).await;
     load_view(&rt, &instance_id).await
 }
 
@@ -2407,6 +2592,8 @@ pub async fn delegate_task(
         .await
         .map_err(engine_err)?;
     emit_reassigned(&rt, &req.instance_id, &task_id, &req.to_user).await;
+    // P0：task.assigned（委派落定代理人）。
+    emit_task_assigned(&rt, &req.instance_id, &task_id, &req.to_user).await;
     load_view(&rt, &req.instance_id).await
 }
 
@@ -2454,6 +2641,53 @@ pub async fn add_sign_task(
         .await
         .map_err(engine_err)?;
     emit_reassigned(&rt, &req.instance_id, &task_id, &req.to_user).await;
+    // P0：task.assigned（加签临时任务落定被加签人）。
+    emit_task_assigned(&rt, &req.instance_id, &task_id, &req.to_user).await;
+    load_view(&rt, &req.instance_id).await
+}
+
+/// 减签请求（P0/D5）。
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoveSignReq {
+    /// 任务 id（加签链的根：原任务或链上任一任务）。
+    task_id: String,
+    /// 宿主实例 id。
+    instance_id: String,
+    /// 操作人（减签发起人；须与服务端身份一致，或为加签台账加签人/原任务办理人）。
+    from_user: String,
+    /// 被减签人。
+    to_user: String,
+    /// 减签原因（**必填**）。
+    reason: String,
+}
+
+/// POST /tasks/removesign —— 减签（P0，D5）：减某人 + 连带其下游加签链，恢复被挂起任务。
+///
+/// 权限：操作人 = 服务端身份（或运维豁免）；坏委托令牌拒绝。作废的任务收
+/// task.canceled[remove_sign] 事件 + CANCELED 标记（在途已办列表「已作废」可见，D8）。
+pub async fn remove_sign_task(
+    Json(req): Json<RemoveSignReq>,
+) -> Result<Json<ApiResp<Value>>> {
+    let task_id = req.task_id.clone();
+    ensure_delegation_valid()?;
+    require_actor_matches(&req.from_user, "减签")?;
+    let rt = flow().await?;
+    let exec = rt
+        .engine
+        .remove_sign(
+            &req.instance_id,
+            &task_id,
+            &req.from_user,
+            &req.to_user,
+            Some(req.reason.as_str()),
+        )
+        .await
+        .map_err(engine_err)?;
+    // 台账/事件：被作废任务逐条 task.canceled[remove_sign]；原办理人恢复 → task.assigned + reassigned。
+    emit_task_canceled(&rt, &exec).await;
+    emit_reassigned(&rt, &req.instance_id, &task_id, &req.from_user).await;
+    emit_task_assigned(&rt, &req.instance_id, &task_id, &req.from_user).await;
     load_view(&rt, &req.instance_id).await
 }
 
@@ -2542,22 +2776,21 @@ pub async fn get_my_tasks(
     };
     let raws = page.rows;
 
-    // 反查表单绑定 + 投影业务引用/展示字段（一次性借读定义快照）。
-    // R4.1：按 (key, 实例 pin 版本) 取定义——发布新版本后，在跑实例待办表单仍按 pin 版本渲染。
+    // P0：表单改读审批定义（live 口径），按页批量解析（FormMap）；定义名仍取装载集合。
+    // R4.1：定义名按 (key, 实例 pin 版本) 取——发布新版本后，在跑实例待办仍按 pin 版本归属。
     let defs = rt.definitions.read().await;
+    let forms = form_map_for_page(&rt, &raws).await;
     let tasks: Vec<Value> = raws
         .iter()
         .map(|t| {
-            let (form_key, form_mode, form_fields, def_name) = find_def_for_task(
-                &defs,
-                &t.definition_key,
-                t.definition_version,
-            )
-            .map(|d| {
-                let (fk, fm, ff) = form_of_task(d, &t.node_bpmn_id);
-                (fk, fm, ff, Some(d.name.clone()))
-            })
-            .unwrap_or((None, None, vec![], None));
+            let def_name = find_def_for_task(&defs, &t.definition_key, t.definition_version)
+                .and_then(|d| d.name.clone());
+            let form_key0 = t.node_bpmn_id.clone();
+            let org0 = t.org_id.clone().unwrap_or_default();
+            let (form_key, form_mode, form_fields) = forms
+                .get(&(t.definition_key.clone(), form_key0, org0))
+                .cloned()
+                .unwrap_or((None, None, vec![]));
             let vars: Value = t
                 .variables_json
                 .as_deref()
@@ -2585,6 +2818,7 @@ pub async fn get_my_tasks(
                     .and_then(|s| serde_json::from_str::<Value>(s).ok())
                     .unwrap_or(Value::Null),
                 "claimable": t.claimable,
+                "orgId": t.org_id,
                 "createdAt": t.created_at,
             })
         })
@@ -2621,20 +2855,50 @@ pub fn find_def_for_task<'a>(
     defs.iter().find(|d| d.key == key)
 }
 
-/// 按 (definition, node_bpmn_id) 反查该 userTask 的表单绑定（F2）。
-fn form_of_task(
-    def: &cmx_flow_model::ProcessDefinition,
-    node_bpmn_id: &str,
-) -> (Option<String>, Option<String>, Vec<String>) {
-    use cmx_flow_model::NodeKind;
-    match def.node_by_bpmn(node_bpmn_id).map(|n| &n.kind) {
-        Some(NodeKind::UserTask(ut)) => (
-            ut.form_key.clone(),
-            ut.form_mode.clone(),
-            ut.form_fields.clone(),
-        ),
-        _ => (None, None, vec![]),
+/// P0：页级表单投影缓存——key = (def_key, node, org) → (formKey, formMode, formFields)。
+/// 表单改读**审批定义**（live 口径：查看待办时读最新激活配置），按页内 distinct 键批量
+/// 解析（防 N+1；页大小有界）。
+pub type FormMap = HashMap<(String, String, String), (Option<String>, Option<String>, Vec<String>)>;
+
+/// 批量解析一页行的表单投影（行须带 org_id——biz_link 五列表已补）。
+async fn form_map_for_page(rt: &FlowRuntime, rows: &[crate::biz_link::RawTodo]) -> FormMap {
+    let mut keys: Vec<(String, String, String)> = Vec::new();
+    for t in rows {
+        let node = t
+            .current_node
+            .clone()
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| t.node_bpmn_id.clone());
+        let k = (t.definition_key.clone(), node, t.org_id.clone().unwrap_or_default());
+        if !keys.contains(&k) {
+            keys.push(k);
+        }
     }
+    let mut map = FormMap::new();
+    for (def_key, node, org) in &keys {
+        let triple = rt
+            .approval_resolver
+            .resolve_node(def_key, node, org)
+            .await
+            .ok()
+            .flatten()
+            .map(|rc| {
+                let f = rc.approval.form;
+                (
+                    f.as_ref().and_then(|x| x.form_key.clone()),
+                    f.as_ref().and_then(|x| x.form_mode.clone()),
+                    f.map(|x| x.form_fields).unwrap_or_default(),
+                )
+            })
+            .unwrap_or((None, None, vec![]));
+        map.insert((def_key.clone(), node.clone(), org.clone()), triple);
+    }
+    map
+}
+
+/// [`form_map_for_page`] 的 pub 门（ops.rs 实例列表复用同一投影）。
+pub async fn form_map_pub(rt: &FlowRuntime, rows: &[crate::biz_link::RawTodo]) -> FormMap {
+    form_map_for_page(rt, rows).await
 }
 
 /// 分页列表通用请求体（我发起的/抄送我的/我已办共用；原 Query 参数收编为 POST body）。
@@ -2672,36 +2936,46 @@ impl ListQuery {
 }
 
 /// 把 RawTodo 投影成前端待办 JSON（含变量投影 + 状态/申请人）。用于实例/抄送/已办列表。
-/// `defs`：已装载定义，用于按 (definitionKey, currentNode) 反查该环节 formKey/formMode
-/// （查看时据此打开节点表单工作台）。
-pub fn raw_todo_json(t: &crate::biz_link::RawTodo, defs: &[cmx_flow_model::ProcessDefinition]) -> Value {
+/// P0：表单不再反查 BPMN 定义节点属性（审批配置已抽离），改由 [`FormMap`] 提供
+/// （审批定义 live 投影，[`form_map_for_page`] 批量预解析）。
+pub fn raw_todo_json(
+    t: &crate::biz_link::RawTodo,
+    defs: &[cmx_flow_model::ProcessDefinition],
+    forms: &FormMap,
+) -> Value {
     let vars: Value = t
         .variables_json
         .as_deref()
         .and_then(|s| serde_json::from_str(s).ok())
         .unwrap_or(Value::Null);
     let vget = |k: &str| vars.get(k).cloned().unwrap_or(Value::Null);
-    // 反查当前环节的表单绑定（cc/done 的 current_node = 真实节点；initiated = 当前活动令牌节点）。
-    // R4.1：按 (key, 实例 pin 版本) 取定义；终态行的 pin 版本可能不在装载集合 → 退 active。
-    let (form_key, form_mode) = t
+    // 表单键：(def, node, org)。cc/done 的 current_node = 真实节点；initiated = 当前活动令牌节点。
+    let node_for_form = t
         .current_node
         .as_deref()
         .filter(|s| !s.is_empty())
-        .and_then(|node| {
-            find_def_for_task(defs, &t.definition_key, t.definition_version)
-                .map(|d| form_of_task(d, node))
-        })
-        .map(|(fk, fm, _)| (fk, fm))
-        .unwrap_or((None, None));
+        .unwrap_or(&t.node_bpmn_id)
+        .to_string();
+    let org = t.org_id.clone().unwrap_or_default();
+    let (form_key, form_mode, _ff) = forms
+        .get(&(t.definition_key.clone(), node_for_form, org))
+        .cloned()
+        .unwrap_or((None, None, vec![]));
+    // 定义名（展示用）仍按 (key, pin 版本) 从装载集合取。
+    let def_name = find_def_for_task(defs, &t.definition_key, t.definition_version)
+        .and_then(|d| d.name.clone());
     json!({
         "taskId": t.task_id,
         "instanceId": t.instance_id,
         "nodeBpmnId": t.node_bpmn_id,
         "nodeName": t.name,
         "definitionKey": t.definition_key,
+        "definitionName": def_name,
         "businessKey": t.business_key,
         "state": t.node_bpmn_id, // 实例列表复用 node 位存状态
         "currentNode": t.current_node,
+        "orgId": t.org_id,
+        "canceled": t.delegation_state.as_deref() == Some("CANCELED"),
         "formKey": form_key,
         "formMode": form_mode.unwrap_or_else(|| "approve".to_string()),
         "bizTable": vget("bizTable"),
@@ -2712,12 +2986,14 @@ pub fn raw_todo_json(t: &crate::biz_link::RawTodo, defs: &[cmx_flow_model::Proce
     })
 }
 
-fn page_resp(
+async fn page_resp(
+    rt: &FlowRuntime,
     page: crate::biz_link::TodoPage,
     f: &crate::biz_link::TodoFilter,
     defs: &[cmx_flow_model::ProcessDefinition],
 ) -> Json<ApiResp<Value>> {
-    let items: Vec<Value> = page.rows.iter().map(|t| raw_todo_json(t, defs)).collect();
+    let forms = form_map_for_page(rt, &page.rows).await;
+    let items: Vec<Value> = page.rows.iter().map(|t| raw_todo_json(t, defs, &forms)).collect();
     let (pno, psize) = f.norm();
     Json(ApiResp::ok(json!({
         "tasks": items, "total": page.total, "page": pno, "pageSize": psize,
@@ -2738,7 +3014,7 @@ pub async fn get_initiated(
         .await
         .map_err(msg_err)?;
     let defs = rt.definitions.read().await;
-    Ok(page_resp(page, &f, &defs))
+    Ok(page_resp(&rt, page, &f, &defs).await)
 }
 
 /// 抄送我的（分页过滤）。
@@ -2752,7 +3028,7 @@ pub async fn get_cc_todos(
         .await
         .map_err(msg_err)?;
     let defs = rt.definitions.read().await;
-    Ok(page_resp(page, &f, &defs))
+    Ok(page_resp(&rt, page, &f, &defs).await)
 }
 
 /// 我已办（历史任务，分页过滤）。
@@ -2766,7 +3042,7 @@ pub async fn get_done_todos(
         .await
         .map_err(msg_err)?;
     let defs = rt.definitions.read().await;
-    Ok(page_resp(page, &f, &defs))
+    Ok(page_resp(&rt, page, &f, &defs).await)
 }
 
 /// 过滤选项源：流程下拉（已有实例的定义）+ 已装载定义（含名称/节点）。

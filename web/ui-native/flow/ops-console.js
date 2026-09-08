@@ -197,6 +197,19 @@ function contentHtml () {
         <button class="ops-btn slim" data-urge="${esc(t.id)}" ${t.assignee ? '' : 'disabled'} title="催办当前办理人"><ui5-icon name="bell"></ui5-icon> 催办</button>
       </div>`).join('')
     : '<div class="ops-muted">无未办结任务</div>'
+  // 办结任务（P0 §5.4）：区分「真办结」与「已作废」——delegationState=CANCELED 的行打
+  // 「已作废」徽章（不隐藏；色值 var(--sapNegativeColor) 派生，见 .ops-badge.cxl）。
+  // 减签/会签收口/驳回否决等作废的任务 completed=true 但非真办结，运维须一眼分辨。
+  const doneTasks = (d.tasks || []).filter((t) => t.completed)
+  const doneTaskRows = doneTasks.length
+    ? doneTasks.map((t) => {
+        const canceled = t.delegationState === 'CANCELED'
+        return `<div class="ops-task">
+        <div class="ops-task-main"><b>${esc(t.name || t.nodeBpmnId)}</b><small>办理人 ${esc(t.assignee || '—')}</small></div>
+        <span class="ops-badge ${canceled ? 'cxl' : 'done'}" title="${canceled ? '该任务已被作废（减签/会签收口/驳回否决等），非真办结' : '任务已真实办结'}">${canceled ? '已作废' : '已办结'}</span>
+      </div>`
+      }).join('')
+    : '<div class="ops-muted">暂无办结任务</div>'
   // 变量表。
   const vars = d.variables && Object.keys(d.variables).filter((k) => k !== '__incident')
   const varRows = (vars && vars.length)
@@ -222,6 +235,8 @@ function contentHtml () {
     <div class="ops-nodes">${tokens}</div>
     <div class="ops-sec">未办结任务</div>
     <div class="ops-tasks">${tasks}</div>
+    <div class="ops-sec">办结任务</div>
+    <div class="ops-tasks">${doneTaskRows}</div>
     <div class="ops-sec">实例变量</div>
     <table class="ops-vtab"><tbody>${varRows}</tbody></table>
     <div class="ops-toast"></div>
@@ -267,7 +282,7 @@ function propertyHtml () {
   const incidents = (d.incidents || []).length
     ? (d.incidents || []).map((i) => `<div class="ops-inc">
         <div class="ops-inc-head"><ui5-icon name="alert"></ui5-icon><b>${esc(i.nodeBpmnId)}</b><span class="ops-inc-retries">重试 ${esc(i.retries)} 次</span></div>
-        <div class="ops-inc-reason">${esc(i.reason || '（无原因记录）')}</div>
+        <div class="ops-inc-reason">${incReasonHtml(i.reason)}</div>
         <div class="ops-inc-since">自 ${esc(fmtT(i.since))}</div>
       </div>`).join('')
     : '<div class="ops-muted">无异常</div>'
@@ -308,7 +323,20 @@ function propertyHtml () {
   </section>`
 }
 function delKind (k) {
-  return { TRANSFER: '转办', DELEGATE: '委派', REJECT: '退回', ADDSIGN_BEFORE: '前加签', ADDSIGN_AFTER: '后加签', RESOLVE: '归还' }[k] || k
+  // P0 §5.4：增两类台账动作标签——REMOVESIGN（减签）/ MICLOSE（会签收口），与后端
+  // push_delegation 的 kind 大写词同源维护（MICLOSE 预留：现阶段会签收口以
+  // delegation_state=CANCELED + task.canceled[mi_close] 留痕，台账 kind 后续可能补写）。
+  return { TRANSFER: '转办', DELEGATE: '委派', REJECT: '退回', ADDSIGN_BEFORE: '前加签', ADDSIGN_AFTER: '后加签', RESOLVE: '归还', REMOVESIGN: '减签', MICLOSE: '会签收口' }[k] || k
+}
+// Incident reason 分类徽章（P0 §5.4）：后端 reason 带 `config_missing:` / `resolve_empty:`
+// 分类前缀——识别后前置分类小徽章，原文保留原样展示；无前缀/无原因不加徽章。
+function incReasonHtml (reason) {
+  const s = String(reason || '')
+  const cat = s.startsWith('config_missing:')
+    ? { label: '配置缺失', cls: 'cfg' }
+    : (s.startsWith('resolve_empty:') ? { label: '解析为空', cls: 'empty' } : null)
+  if (!cat) return esc(s || '（无原因记录）')
+  return `<span class="ops-inc-cat ${cat.cls}" title="异常分类：${cat.label}">${esc(cat.label)}</span>${esc(s)}`
 }
 // 变量历史来源标签 + 配色。start/complete/set-variables = 调用方送入；decision/subflow = 引擎派生。
 function srcLabel (s) {
@@ -587,8 +615,9 @@ function startLiveEvents () {
     else scheduleListRefresh()
   }
   // 事件名与 FlowEventKind.as_str 对齐；逐一监听（无通配，message 兜底无 event 名的帧）。
+  // P0：后端事件面新增 task.assigned / task.canceled——列表一并监听（签收/作废即时刷新令牌与任务区）。
   const listeners = { message: onAny }
-  for (const name of ['instance.started', 'instance.completed', 'instance.terminated', 'task.created', 'task.completed', 'task.reassigned']) {
+  for (const name of ['instance.started', 'instance.completed', 'instance.terminated', 'task.created', 'task.completed', 'task.reassigned', 'task.assigned', 'task.canceled']) {
     listeners[name] = onAny
   }
   state.es = openSseStream('/api/flow/v1/events', listeners, {
@@ -848,6 +877,7 @@ function styleCss () {
   .ops-badge.done { background:var(--ok-soft); color:var(--ok); }
   .ops-badge.term { background:color-mix(in srgb, var(--muted) 14%, transparent); color:var(--muted); }
   .ops-badge.inc { background:var(--danger-soft); color:var(--danger); }
+  .ops-badge.cxl { background:var(--danger-soft); color:var(--danger); }  /* P0：已作废任务徽章（sapNegativeColor 派生） */
   .ops-empty, .ops-blank { display:flex; flex-direction:column; align-items:center; gap:8px; color:var(--muted); padding:40px 16px; text-align:center; }
   .ops-empty ui5-icon, .ops-blank ui5-icon { width:30px; height:30px; opacity:.5; }
   .ops-blank b { font-size:14px; color:var(--ink); }
@@ -900,6 +930,10 @@ function styleCss () {
   .ops-inc-head { display:flex; align-items:center; gap:6px; font-size:13px; } .ops-inc-head ui5-icon { width:15px; height:15px; color:var(--danger); }
   .ops-inc-retries { margin-left:auto; font-size:11px; font-weight:700; color:var(--danger); }
   .ops-inc-reason { font-size:12px; color:var(--danger); margin-top:5px; }
+  /* P0：incident reason 分类徽章（配置缺失/解析为空）——色值走既有令牌层（warn/danger/violet 均按 --sap* 与 --neo* 变量派生；注释内避免星号斜杠序列防提前闭合） */
+  .ops-inc-cat { display:inline-block; font-size:10px; font-weight:800; padding:0 7px; border-radius:20px; margin-right:6px; vertical-align:1px; }
+  .ops-inc-cat.cfg { background:var(--warn-soft); color:var(--warn); border:1px solid color-mix(in srgb, var(--warn) 30%, transparent); }
+  .ops-inc-cat.empty { background:color-mix(in srgb, var(--violet) 14%, transparent); color:var(--violet); border:1px solid color-mix(in srgb, var(--violet) 30%, transparent); }
   .ops-inc-since { font-size:10.5px; color:var(--muted); margin-top:3px; }
   .ops-tl { margin:0 14px 6px; padding:7px 10px; border-left:2px solid var(--line); font-size:12px; }
   .ops-tl-kind { font-weight:700; color:var(--brand); } .ops-tl-who { margin-left:6px; } .ops-tl em { color:var(--muted); font-size:10.5px; margin-left:6px; }

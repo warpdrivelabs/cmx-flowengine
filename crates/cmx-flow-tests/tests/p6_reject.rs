@@ -18,9 +18,9 @@ const TWO_LEVEL: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
   <process id="two_level" name="两级审批" isExecutable="true">
     <startEvent id="start"/>
     <sequenceFlow id="s0" sourceRef="start" targetRef="mgr"/>
-    <userTask id="mgr" name="经理审批" flowable:assignee="经理"/>
+    <userTask id="mgr" name="经理审批"/>
     <sequenceFlow id="s1" sourceRef="mgr" targetRef="fin"/>
-    <userTask id="fin" name="财务审批" flowable:assignee="财务"/>
+    <userTask id="fin" name="财务审批"/>
     <sequenceFlow id="s2" sourceRef="fin" targetRef="done"/>
     <endEvent id="done"/>
   </process>
@@ -28,7 +28,8 @@ const TWO_LEVEL: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 
 fn engine_with(xml: &str) -> (Engine<InMemoryStore>, InMemoryStore) {
     let store = InMemoryStore::new();
-    let engine = Engine::new(store.clone());
+    let mut engine = Engine::new(store.clone());
+    cmx_flow_tests::install_approval(&mut engine, &[("two_level", &[cmx_flow_tests::spec("mgr", "user(经理)").mi("single", "", "", ""), cmx_flow_tests::spec("fin", "user(财务)").mi("single", "", "", "")])]);
     engine.deploy(compile(xml).expect("编译")).expect("部署");
     (engine, store)
 }

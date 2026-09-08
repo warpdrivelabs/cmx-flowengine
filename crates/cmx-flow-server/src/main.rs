@@ -134,7 +134,7 @@ async fn main() -> cmx_web_chassis::Result<()> {
                 cmx_service_base::validate_databases(
                     &base.databases,
                     &cmx_service_base::DatasourceRules {
-                        required_db_ids: &required_db_ids,
+                        required_db_ids,
                         require_default: true,
                         require_biz: false,
                     },

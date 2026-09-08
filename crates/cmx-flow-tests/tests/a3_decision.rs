@@ -25,8 +25,8 @@ const RULE_FLOW: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
       <conditionExpression>${approvalLevel >= 3}</conditionExpression>
     </sequenceFlow>
     <sequenceFlow id="toNormal" sourceRef="gw" targetRef="normal"/>
-    <userTask id="high" name="董事会审批" flowable:assignee="board"/>
-    <userTask id="normal" name="经理审批" flowable:assignee="mgr"/>
+    <userTask id="high" name="董事会审批"/>
+    <userTask id="normal" name="经理审批"/>
     <sequenceFlow id="h1" sourceRef="high" targetRef="done"/>
     <sequenceFlow id="n1" sourceRef="normal" targetRef="done"/>
     <endEvent id="done"/>
@@ -53,7 +53,8 @@ fn approval_matrix() -> DecisionTable {
 
 fn engine_with() -> (Engine<InMemoryStore>, InMemoryStore) {
     let store = InMemoryStore::new();
-    let engine = Engine::new(store.clone());
+    let mut engine = Engine::new(store.clone());
+    cmx_flow_tests::install_approval(&mut engine, &[("rule_flow", &[cmx_flow_tests::spec("high", "user(board)").mi("single", "", "", ""), cmx_flow_tests::spec("normal", "user(mgr)").mi("single", "", "", "")])]);
     engine.deploy(compile(RULE_FLOW).expect("编译")).expect("部署");
     engine.register_decision(approval_matrix());
     (engine, store)
@@ -114,7 +115,8 @@ async fn small_amount_routes_to_normal_via_default() {
 async fn unregistered_decision_is_tolerant() {
     // 决策表未注册 → 不写变量、不硬失败，走 default 分支（宽容）。
     let store = InMemoryStore::new();
-    let engine = Engine::new(store.clone());
+    let mut engine = Engine::new(store.clone());
+    cmx_flow_tests::install_approval(&mut engine, &[("rule_flow", &[cmx_flow_tests::spec("high", "user(board)").mi("single", "", "", ""), cmx_flow_tests::spec("normal", "user(mgr)").mi("single", "", "", "")])]);
     engine.deploy(compile(RULE_FLOW).expect("编译")).expect("部署");
     // 不注册决策表。
     let started = engine

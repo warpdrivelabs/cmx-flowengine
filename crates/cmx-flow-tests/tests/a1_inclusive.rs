@@ -26,15 +26,15 @@ const INCL_FLOW: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
       <conditionExpression>${urgent == true}</conditionExpression>
     </sequenceFlow>
     <sequenceFlow id="fc" sourceRef="forkIncl" targetRef="taskC"/>
-    <userTask id="taskA" name="财务审批" flowable:assignee="fin"/>
-    <userTask id="taskB" name="加急审批" flowable:assignee="urg"/>
-    <userTask id="taskC" name="常规审批" flowable:assignee="reg"/>
+    <userTask id="taskA" name="财务审批"/>
+    <userTask id="taskB" name="加急审批"/>
+    <userTask id="taskC" name="常规审批"/>
     <sequenceFlow id="ja" sourceRef="taskA" targetRef="joinIncl"/>
     <sequenceFlow id="jb" sourceRef="taskB" targetRef="joinIncl"/>
     <sequenceFlow id="jc" sourceRef="taskC" targetRef="joinIncl"/>
     <inclusiveGateway id="joinIncl"/>
     <sequenceFlow id="jf" sourceRef="joinIncl" targetRef="final"/>
-    <userTask id="final" name="终审" flowable:assignee="boss"/>
+    <userTask id="final" name="终审"/>
     <sequenceFlow id="fe" sourceRef="final" targetRef="done"/>
     <endEvent id="done"/>
   </process>
@@ -42,7 +42,8 @@ const INCL_FLOW: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 
 fn engine_with() -> (Engine<InMemoryStore>, InMemoryStore) {
     let store = InMemoryStore::new();
-    let engine = Engine::new(store.clone());
+    let mut engine = Engine::new(store.clone());
+    cmx_flow_tests::install_approval(&mut engine, &[("incl_flow", &[cmx_flow_tests::spec("taskA", "user(fin)").mi("single", "", "", ""), cmx_flow_tests::spec("taskB", "user(urg)").mi("single", "", "", ""), cmx_flow_tests::spec("taskC", "user(reg)").mi("single", "", "", ""), cmx_flow_tests::spec("final", "user(boss)").mi("single", "", "", "")])]);
     engine.deploy(compile(INCL_FLOW).expect("编译")).expect("部署");
     (engine, store)
 }

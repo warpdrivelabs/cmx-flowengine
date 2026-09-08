@@ -33,6 +33,10 @@ pub enum FlowEventKind {
     TaskCreated,
     TaskCompleted,
     TaskReassigned,
+    /// P0 任务监听器最小面（§2.8）：任务落定办理人即发（claim/transfer/delegate/addsign/removesign）。
+    TaskAssigned,
+    /// P0 任务作废（或签收口/驳回否决/减签/终止/撤回），payload.reason 细分原因。
+    TaskCanceled,
 }
 
 impl FlowEventKind {
@@ -45,6 +49,8 @@ impl FlowEventKind {
             Self::TaskCreated => "task.created",
             Self::TaskCompleted => "task.completed",
             Self::TaskReassigned => "task.reassigned",
+            Self::TaskAssigned => "task.assigned",
+            Self::TaskCanceled => "task.canceled",
         }
     }
 }
@@ -84,6 +90,10 @@ pub struct FlowEvent {
     /// 发起方业务系统标识（20260902 重构 additive：来自实例 system_id 快照；legacy 调用不上线）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub system_id: Option<String>,
+    /// 原因（P0 task.canceled 带：mi_close | remove_sign | reject_veto | admin | withdraw |
+    /// terminate；其余事件不上线该字段）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
     /// 事件时间（RFC3339）。
     pub occurred_at: String,
 }
@@ -102,6 +112,7 @@ impl FlowEvent {
             assignee: None,
             tenant: None,
             system_id: None,
+            reason: None,
             occurred_at,
         }
     }
@@ -132,6 +143,10 @@ impl FlowEvent {
     }
     pub fn system_id(mut self, v: Option<String>) -> Self {
         self.system_id = v;
+        self
+    }
+    pub fn reason(mut self, v: Option<String>) -> Self {
+        self.reason = v;
         self
     }
 

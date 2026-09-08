@@ -50,8 +50,8 @@ fn parse_one(item: &str, default_kind: CandidateKind) -> CandidateRef {
     // 无括号的裸值：先看是否是「无参关系型关键字」（initiator / initiatorLeader / orgLeader），
     // 这些 value 语义为空（锚点来自 ResolveContext）。命中则按该 kind，value 置空。
     let lower = item.to_ascii_lowercase();
-    if let Some(kind) = kind_from_name(&lower) {
-        if matches!(
+    if let Some(kind) = kind_from_name(&lower)
+        && matches!(
             kind,
             CandidateKind::Initiator | CandidateKind::InitiatorLeader | CandidateKind::OrgLeader
         ) {
@@ -60,7 +60,6 @@ fn parse_one(item: &str, default_kind: CandidateKind) -> CandidateRef {
                 value: String::new(),
             };
         }
-    }
     // 其它裸值：按 default_kind。
     CandidateRef {
         kind: default_kind,

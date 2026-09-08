@@ -260,6 +260,7 @@ pub async fn task_has_candidate(
 ///
 /// `user_id` = 办理人标识（谁办结/审批的）；`user_name` / `nick_name` 为写入时点姓名快照
 /// （人员改名/删号后历史仍可正确展示），缺省存 NULL 兼容旧调用形态。
+#[allow(clippy::too_many_arguments)]
 pub async fn insert_task_comment(
     _rt: &FlowRuntime,
     instance_id: &str,
@@ -395,6 +396,10 @@ pub struct RawTodo {
     pub current_node: Option<String>,
     /// 多实例子任务携带的当前元素（jsonb 字符串；②：办理人看「审的是哪个产品」）。单实例为 None。
     pub element_value: Option<String>,
+    /// 实例生效组织（P0）：审批定义继承解析 / 表单 live 投影的解析锚点（i.org_id）。
+    pub org_id: Option<String>,
+    /// 作废标记（P0/D8）：已办列表 CANCELED 行标「已作废」（hi_task.delegation_state）。
+    pub delegation_state: Option<String>,
 }
 
 /// 直派待办：走 idx_cmx_flow_task_open (assignee, completed)，只活跃实例。
@@ -402,6 +407,8 @@ pub async fn open_tasks_by_assignee(user_id: &str, f: &TodoFilter) -> Result<Tod
     let mut cond = SqlCond::new();
     cond.push("t.assignee = $?", user_id);
     cond.clauses.push("t.completed = false".to_string());
+    // P0 顺带修复：被加签挂起的任务（SUSPENDED，等临时任务回归）不出现在我的待办。
+    cond.clauses.push("t.delegation_state IS DISTINCT FROM 'SUSPENDED'".to_string());
     cond.clauses.push("i.state = 'ACTIVE'".to_string());
     append_task_conds(&mut cond, f);
     filter_system(&mut cond, f, "i.");
@@ -418,6 +425,7 @@ pub async fn claimable_tasks_by_user(user_id: &str, f: &TodoFilter) -> Result<To
     filter_system(&mut cond, f, "i.");
     let from = "FROM cmx_flow_task_candidate c \
          JOIN cmx_flow_task t ON t.id = c.task_id AND t.completed = false \
+             AND t.delegation_state IS DISTINCT FROM 'SUSPENDED' \
          JOIN cmx_flow_instance i ON i.id = t.instance_id AND i.state = 'ACTIVE'";
     paged_todos(from, &cond, "t.created_at DESC", f, "flow_my_claimable", true).await
 }
@@ -472,7 +480,7 @@ async fn paged_todos(
         "SELECT t.id AS task_id, t.instance_id AS instance_id, t.node_bpmn_id AS node_bpmn_id, \
                 t.name AS name, t.created_at AS created_at, t.element_value AS element_value, \
                 i.definition_key AS definition_key, i.definition_version AS definition_version, \
-                i.business_key AS business_key, i.variables AS variables \
+                i.business_key AS business_key, i.variables AS variables, i.org_id AS org_id \
          {from} WHERE {} ORDER BY {order} LIMIT ${} OFFSET ${}",
         cond.sql(),
         cond.params.len() + 1,
@@ -534,6 +542,8 @@ async fn rows_to_todos_with(
             claimable,
             current_node: get_opt(row, schema, "node_bpmn_id"),
             element_value: get_opt(row, schema, "element_value"),
+            org_id: get_opt(row, schema, "org_id"),
+            delegation_state: get_opt(row, schema, "delegation_state"),
         });
     }
     Ok(out)
@@ -582,7 +592,7 @@ pub async fn list_instances_paged(f: &TodoFilter) -> Result<TodoPage, String> {
     params.push(DataValue::Int(size));
     params.push(DataValue::Int(offset));
     let sql = format!(
-        "SELECT i.id AS instance_id, i.definition_key, i.definition_version, i.business_key, i.state, i.variables, i.created_at, \
+        "SELECT i.id AS instance_id, i.definition_key, i.definition_version, i.business_key, i.state, i.variables, i.created_at, i.org_id AS org_id, \
          (SELECT tk.node_bpmn_id FROM cmx_flow_token tk \
             WHERE tk.instance_id = i.id AND tk.state <> 'ENDED' \
             ORDER BY tk.created_at DESC LIMIT 1) AS current_node \
@@ -616,6 +626,8 @@ pub async fn list_instances_paged(f: &TodoFilter) -> Result<TodoPage, String> {
             claimable: false,
             current_node: get_opt(row, schema, "current_node"),
             element_value: None,
+            org_id: get_opt(row, schema, "org_id"),
+            delegation_state: None,
         })
         .collect();
     Ok(TodoPage { rows, total })
@@ -659,9 +671,9 @@ pub async fn list_done_paged(user_id: &str, f: &TodoFilter) -> Result<TodoPage, 
     params.push(DataValue::Int(offset));
     let sql = format!(
         "SELECT h.id AS task_id, h.instance_id AS instance_id, h.node_bpmn_id AS node_bpmn_id, \
-                h.name AS name, h.completed_at AS created_at, \
+                h.name AS name, h.completed_at AS created_at, h.delegation_state AS delegation_state, \
                 i.definition_key AS definition_key, i.definition_version AS definition_version, \
-                i.business_key AS business_key, i.variables AS variables \
+                i.business_key AS business_key, i.variables AS variables, i.org_id AS org_id \
          {from} WHERE {} ORDER BY h.completed_at DESC LIMIT ${} OFFSET ${}",
         cond.sql(),
         cond.params.len() + 1,
@@ -707,7 +719,7 @@ pub async fn list_cc_paged(user_id: &str, f: &TodoFilter) -> Result<TodoPage, St
         "SELECT cc.id AS cc_id, cc.instance_id AS instance_id, cc.node_bpmn_id AS node_bpmn_id, \
                 cc.read_at AS read_at, cc.created_at AS created_at, \
                 i.definition_key AS definition_key, i.definition_version AS definition_version, \
-                i.business_key AS business_key, i.variables AS variables \
+                i.business_key AS business_key, i.variables AS variables, i.org_id AS org_id \
          {from} WHERE {} ORDER BY cc.created_at DESC LIMIT ${} OFFSET ${}",
         cond.sql(),
         cond.params.len() + 1,
@@ -738,6 +750,8 @@ pub async fn list_cc_paged(user_id: &str, f: &TodoFilter) -> Result<TodoPage, St
             claimable: false,
             current_node: get_opt(row, schema, "node_bpmn_id"),
             element_value: None,
+            org_id: get_opt(row, schema, "org_id"),
+            delegation_state: None,
         })
         .collect();
     Ok(TodoPage { rows, total })
@@ -1207,10 +1221,12 @@ mod tests {
     fn append_task_conds_keyword_takes_three_placeholders() {
         let mut c = SqlCond::new();
         c.push("t.assignee = $?", "u1");
-        let mut f = TodoFilter::default();
-        f.definition_key = Some("k1".into());
-        f.node_bpmn_id = Some("n1".into());
-        f.keyword = Some("ab".into());
+        let f = TodoFilter {
+            definition_key: Some("k1".into()),
+            node_bpmn_id: Some("n1".into()),
+            keyword: Some("ab".into()),
+            ..TodoFilter::default()
+        };
         append_task_conds(&mut c, &f);
         let sql = c.sql();
         assert!(sql.contains("i.definition_key = $2"), "{sql}");

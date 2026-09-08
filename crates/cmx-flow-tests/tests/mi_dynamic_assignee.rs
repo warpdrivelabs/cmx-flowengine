@@ -39,6 +39,7 @@ impl AssigneeResolver for TestResolver {
 fn engine(xml: &str, with_resolver: bool) -> (Engine<InMemoryStore>, InMemoryStore) {
     let store = InMemoryStore::new();
     let mut e = Engine::new(store.clone());
+    cmx_flow_tests::install_approval(&mut e, &[("a_flow", &[cmx_flow_tests::spec("review", "user(${product.ownerUser})").mi("parallel", "products", "product", "")]), ("c_flow", &[cmx_flow_tests::spec("sign", "").mi("parallel", "approvers", "approver", "")]), ("b_flow", &[cmx_flow_tests::spec("review", "role(${product.ownerRole})").mi("parallel", "products", "product", "")]), ("seq_flow", &[cmx_flow_tests::spec("sign", "").mi("sequential", "approvers", "approver", "")]), ("static_flow", &[cmx_flow_tests::spec("sign", "user(mgr)").mi("parallel", "approvers", "approver", "")])]);
     e.deploy(compile(xml).expect("编译")).expect("部署");
     if with_resolver {
         e.set_resolver(Arc::new(TestResolver));
@@ -62,9 +63,8 @@ const A_ELEMENT_INTERP: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
   <process id="a_flow" name="产品审核" isExecutable="true">
     <startEvent id="start"/>
     <sequenceFlow id="s0" sourceRef="start" targetRef="review"/>
-    <userTask id="review" name="产品审核" flowable:assignee="${product.ownerUser}">
-      <multiInstanceLoopCharacteristics isSequential="false"
-           flowable:collection="products" flowable:elementVariable="product"/>
+    <userTask id="review" name="产品审核">
+      
     </userTask>
     <sequenceFlow id="s1" sourceRef="review" targetRef="done"/>
     <endEvent id="done"/>
@@ -101,9 +101,8 @@ const C_COLLECTION_PEOPLE: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
   <process id="c_flow" name="会签" isExecutable="true">
     <startEvent id="start"/>
     <sequenceFlow id="s0" sourceRef="start" targetRef="sign"/>
-    <userTask id="sign" name="会签" flowable:assignee="${approver}">
-      <multiInstanceLoopCharacteristics isSequential="false"
-           flowable:collection="approvers" flowable:elementVariable="approver"/>
+    <userTask id="sign" name="会签">
+      
     </userTask>
     <sequenceFlow id="s1" sourceRef="sign" targetRef="done"/>
     <endEvent id="done"/>
@@ -133,9 +132,8 @@ const B_CANDIDATE_INTERP: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
   <process id="b_flow" name="按角色审" isExecutable="true">
     <startEvent id="start"/>
     <sequenceFlow id="s0" sourceRef="start" targetRef="review"/>
-    <userTask id="review" name="产品审核" cmx:candidates="role(${product.ownerRole})">
-      <multiInstanceLoopCharacteristics isSequential="false"
-           flowable:collection="products" flowable:elementVariable="product"/>
+    <userTask id="review" name="产品审核">
+      
     </userTask>
     <sequenceFlow id="s1" sourceRef="review" targetRef="done"/>
     <endEvent id="done"/>
@@ -190,9 +188,8 @@ const SEQ_FLOW: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
   <process id="seq_flow" name="或签" isExecutable="true">
     <startEvent id="start"/>
     <sequenceFlow id="s0" sourceRef="start" targetRef="sign"/>
-    <userTask id="sign" name="或签" flowable:assignee="${approver}">
-      <multiInstanceLoopCharacteristics isSequential="true"
-           flowable:collection="approvers" flowable:elementVariable="approver"/>
+    <userTask id="sign" name="或签">
+      
     </userTask>
     <sequenceFlow id="s1" sourceRef="sign" targetRef="done"/>
     <endEvent id="done"/>
@@ -223,9 +220,8 @@ const STATIC_FLOW: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
   <process id="static_flow" name="静态会签" isExecutable="true">
     <startEvent id="start"/>
     <sequenceFlow id="s0" sourceRef="start" targetRef="sign"/>
-    <userTask id="sign" name="会签" flowable:assignee="mgr">
-      <multiInstanceLoopCharacteristics isSequential="false"
-           flowable:collection="approvers" flowable:elementVariable="approver"/>
+    <userTask id="sign" name="会签">
+      
     </userTask>
     <sequenceFlow id="s1" sourceRef="sign" targetRef="done"/>
     <endEvent id="done"/>
@@ -252,9 +248,10 @@ async fn empty_collection_skips_node() {
     let mut vars = Variables::new();
     vars.set("approvers", json!([]));
     let iid = e.start_process("c_flow", vars, None).await.unwrap().instance_id;
-    // 空集合 → 跳过 MI 节点 → 直接完成。
+    // P0 语义：空集合 → 域级 empty_policy（缺省 Incident）→ 实例 Active、域停靠、不建任务。
+    // 旧「空集合跳过节点直达完成」废止——跳过须显式配 empty_policy=auto_pass（见 p0_auto_pass）。
     let snap = store.load_snapshot(&iid).await.unwrap();
-    assert_eq!(snap.instance.state, InstanceState::Completed, "空集合跳过节点直达完成");
+    assert_eq!(snap.instance.state, InstanceState::Active, "空集合停靠 Incident，实例 Active");
     assert!(tasks_at(&store, &iid, "sign").await.is_empty());
 }
 
@@ -265,7 +262,10 @@ async fn null_assignee_expr_is_lenient() {
     let mut vars = Variables::new();
     vars.set("products", json!([{"sku":"A"}])); // 无 ownerUser
     let iid = e.start_process("a_flow", vars, None).await.unwrap().instance_id;
+    // P0 语义：插值 null → 元素解析 0 人 → 元素级 empty_policy（缺省 Incident）→ 域暂停。
+    // 旧「求值 null 宽容建无主任务」废止——空解析须显式选择 empty_policy。
     let got = tasks_at(&store, &iid, "review").await;
-    assert_eq!(got.len(), 1, "仍建任务");
-    assert!(got[0].1.is_none(), "求值 null → 无 assignee（宽容）");
+    assert!(got.is_empty(), "元素解析 0 人不建任务（域停靠 Incident）");
+    let snap = store.load_snapshot(&iid).await.unwrap();
+    assert_eq!(snap.instance.state, InstanceState::Active, "域暂停实例 Active");
 }

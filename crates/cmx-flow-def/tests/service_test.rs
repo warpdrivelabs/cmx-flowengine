@@ -136,7 +136,7 @@ const VALID_BPMN: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
   <process id="leave_request" name="请假申请" isExecutable="true">
     <startEvent id="start"/>
     <sequenceFlow id="s0" sourceRef="start" targetRef="approve"/>
-    <userTask id="approve" name="经理审批" flowable:assignee="mgr"/>
+    <userTask id="approve" name="经理审批"/>
     <sequenceFlow id="s1" sourceRef="approve" targetRef="done"/>
     <endEvent id="done"/>
   </process>

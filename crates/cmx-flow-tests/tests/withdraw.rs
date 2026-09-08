@@ -20,9 +20,9 @@ const STRICT: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
   <process id="wd_strict" name="两级审批" isExecutable="true">
     <startEvent id="start"/>
     <sequenceFlow id="s0" sourceRef="start" targetRef="mgr"/>
-    <userTask id="mgr" name="经理审批" flowable:assignee="经理"/>
+    <userTask id="mgr" name="经理审批"/>
     <sequenceFlow id="s1" sourceRef="mgr" targetRef="fin"/>
-    <userTask id="fin" name="财务审批" flowable:assignee="财务"/>
+    <userTask id="fin" name="财务审批"/>
     <sequenceFlow id="s2" sourceRef="fin" targetRef="done"/>
     <endEvent id="done"/>
   </process>
@@ -36,9 +36,9 @@ const LENIENT: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
   <process id="wd_lenient" name="宽松两级" isExecutable="true" cmx:withdrawPolicy="lenient">
     <startEvent id="start"/>
     <sequenceFlow id="s0" sourceRef="start" targetRef="mgr"/>
-    <userTask id="mgr" name="经理审批" flowable:assignee="经理"/>
+    <userTask id="mgr" name="经理审批"/>
     <sequenceFlow id="s1" sourceRef="mgr" targetRef="fin"/>
-    <userTask id="fin" name="财务审批" flowable:assignee="财务"/>
+    <userTask id="fin" name="财务审批"/>
     <sequenceFlow id="s2" sourceRef="fin" targetRef="done"/>
     <endEvent id="done"/>
   </process>
@@ -46,7 +46,8 @@ const LENIENT: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 
 fn engine_with(xml: &str) -> (Engine<InMemoryStore>, InMemoryStore) {
     let store = InMemoryStore::new();
-    let e = Engine::new(store.clone());
+    let mut e = Engine::new(store.clone());
+    cmx_flow_tests::install_approval(&mut e, &[("wd_strict", &[cmx_flow_tests::spec("mgr", "user(经理)").mi("single", "", "", ""), cmx_flow_tests::spec("fin", "user(财务)").mi("single", "", "", "")]), ("wd_lenient", &[cmx_flow_tests::spec("mgr", "user(经理)").mi("single", "", "", ""), cmx_flow_tests::spec("fin", "user(财务)").mi("single", "", "", "")])]);
     e.deploy(compile(xml).expect("编译")).expect("部署");
     (e, store)
 }

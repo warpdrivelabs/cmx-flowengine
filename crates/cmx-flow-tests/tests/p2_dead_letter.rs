@@ -50,7 +50,7 @@ fn async_bpmn() -> String {
     <sequenceFlow id="s0" sourceRef="start" targetRef="svc"/>
     <serviceTask id="svc" name="异步服务" flowable:class="extCall" flowable:async="true"/>
     <sequenceFlow id="s1" sourceRef="svc" targetRef="approval"/>
-    <userTask id="approval" name="审批" flowable:assignee="user1"/>
+    <userTask id="approval" name="审批"/>
     <sequenceFlow id="s2" sourceRef="approval" targetRef="end"/>
     <endEvent id="end"/>
   </process>
@@ -72,6 +72,7 @@ async fn exhaust(engine: &Engine<InMemoryStore>) {
 async fn exhausted_job_goes_to_dead_letter_and_incident() {
     let def = compile(&async_bpmn()).expect("应编译");
     let mut engine = Engine::new(InMemoryStore::new());
+    cmx_flow_tests::install_approval(&mut engine, &[("dl_svc", &[cmx_flow_tests::spec("approval", "user(user1)").mi("single", "", "", "")])]);
     engine.deploy(def).expect("部署");
     engine.register_delegate("extCall", AlwaysFail);
 
@@ -103,6 +104,7 @@ async fn exhausted_job_goes_to_dead_letter_and_incident() {
 async fn retry_dead_letter_reschedules_and_runs_to_completion() {
     let def = compile(&async_bpmn()).expect("应编译");
     let mut engine = Engine::new(InMemoryStore::new());
+    cmx_flow_tests::install_approval(&mut engine, &[("dl_svc", &[cmx_flow_tests::spec("approval", "user(user1)").mi("single", "", "", "")])]);
     engine.deploy(def).expect("部署");
     let fail = Arc::new(AtomicBool::new(true));
     engine.register_delegate("extCall", FlipDelegate { fail: fail.clone() });
@@ -148,6 +150,7 @@ async fn retry_dead_letter_reschedules_and_runs_to_completion() {
 async fn discard_dead_letter_removes_row_keeps_incident() {
     let def = compile(&async_bpmn()).expect("应编译");
     let mut engine = Engine::new(InMemoryStore::new());
+    cmx_flow_tests::install_approval(&mut engine, &[("dl_svc", &[cmx_flow_tests::spec("approval", "user(user1)").mi("single", "", "", "")])]);
     engine.deploy(def).expect("部署");
     engine.register_delegate("extCall", AlwaysFail);
 

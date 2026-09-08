@@ -21,7 +21,7 @@ fn flow(schema_json: &str, validation_attr: &str) -> String {
     <extensionElements><cmx:varSchema>{schema_json}</cmx:varSchema></extensionElements>
     <startEvent id="start"/>
     <sequenceFlow id="s0" sourceRef="start" targetRef="t"/>
-    <userTask id="t" name="办理" flowable:assignee="u"/>
+    <userTask id="t" name="办理"/>
     <sequenceFlow id="s1" sourceRef="t" targetRef="done"/>
     <endEvent id="done"/>
   </process>
@@ -31,7 +31,8 @@ fn flow(schema_json: &str, validation_attr: &str) -> String {
 
 fn engine(xml: &str) -> (Engine<InMemoryStore>, InMemoryStore) {
     let store = InMemoryStore::new();
-    let e = Engine::new(store.clone());
+    let mut e = Engine::new(store.clone());
+    cmx_flow_tests::install_approval(&mut e, &[("vs_flow", &[cmx_flow_tests::spec("t", "user(u)").mi("single", "", "", "")]), ("plain", &[cmx_flow_tests::spec("t", "user(u)").mi("single", "", "", "")])]);
     e.deploy(compile(xml).expect("编译")).expect("部署");
     (e, store)
 }
@@ -98,7 +99,7 @@ async fn no_schema_zero_regression() {
 <definitions xmlns="http://www.omg.org/spec/BPMN/20100524/MODEL" xmlns:flowable="http://flowable.org/bpmn">
   <process id="plain" name="无声明" isExecutable="true">
     <startEvent id="start"/><sequenceFlow id="s0" sourceRef="start" targetRef="t"/>
-    <userTask id="t" name="办理" flowable:assignee="u"/>
+    <userTask id="t" name="办理"/>
     <sequenceFlow id="s1" sourceRef="t" targetRef="done"/><endEvent id="done"/>
   </process>
 </definitions>"#;

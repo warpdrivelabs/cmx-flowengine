@@ -14,7 +14,7 @@ use cmx_flow_bpmn::compile;
 use cmx_flow_engine::{
     AssigneeResolver, CandidateRef, Engine, InMemoryStore, InstanceState, ResolveResult, Variables,
 };
-use cmx_flow_model::{CandidateKind, RuntimeStore};
+use cmx_flow_model::{CandidateKind, RuntimeStore, TokenState};
 
 /// 假解析器：内存映射「引用 → 用户列表」，测试用，确定性。
 #[derive(Default)]
@@ -67,7 +67,7 @@ const ROLE_BPMN: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
   <process id="role_approve" name="角色审批" isExecutable="true">
     <startEvent id="start"/>
     <sequenceFlow id="s0" sourceRef="start" targetRef="review"/>
-    <userTask id="review" name="财务审批" flowable:candidateGroups="finance"/>
+    <userTask id="review" name="财务审批"/>
     <sequenceFlow id="s1" sourceRef="review" targetRef="done"/>
     <endEvent id="done"/>
   </process>
@@ -80,6 +80,7 @@ fn engine_with_resolver(
     let store = InMemoryStore::new();
     let def = compile(bpmn).expect("应能编译");
     let mut engine = Engine::new(store.clone());
+    cmx_flow_tests::install_approval(&mut engine, &[("role_approve", &[cmx_flow_tests::spec("review", "role(finance)").mi("single", "", "", "")]), ("mix", &[cmx_flow_tests::spec("t", "position(cfo), user(u_fixed)").mi("single", "", "", "")])]);
     engine.deploy(def).expect("部署应成功");
     engine.set_resolver(Arc::new(resolver));
     (engine, store)
@@ -210,22 +211,30 @@ async fn claimed_task_cannot_be_stolen() {
 }
 
 #[tokio::test]
-async fn no_resolver_falls_back_to_static_assignee() {
-    // 含 candidateGroups 但未注入 resolver → 退回静态 assignee（这里 assignee 也空 → 任务无办理人但不崩）。
+async fn unresolved_role_parks_incident_by_default() {
+    // P0 语义：审批对象 role(finance) 解析 0 人（未注册解析）→ empty_policy=incident（缺省）
+    // → 令牌停靠 Incident、不生成任务。旧「裸任务宽容降级」随审批定义抽离废止——
+    // 空解析必须显式选择 empty_policy（AutoPass / 其它）才能继续。
     let store = InMemoryStore::new();
     let def = compile(ROLE_BPMN).unwrap();
-    let engine = Engine::new(store.clone());
+    let mut engine = Engine::new(store.clone());
+    cmx_flow_tests::install_approval(&mut engine, &[("role_approve", &[cmx_flow_tests::spec("review", "role(finance)").mi("single", "", "", "")]), ("mix", &[cmx_flow_tests::spec("t", "position(cfo), user(u_fixed)").mi("single", "", "", "")])]);
     engine.deploy(def).unwrap();
-    // 注意：不 set_resolver。
     let started = engine
         .start_process("role_approve", Variables::new(), None)
         .await
         .unwrap();
-    // 宽容降级：不报错，任务照常生成（assignee 空，候选池空）。
+    // 实例 Active（Incident 可重试推进），但开放任务为空。
     assert_eq!(started.state, InstanceState::Active);
-    assert_eq!(started.open_tasks.len(), 1);
+    assert!(started.open_tasks.is_empty(), "空解析不生成任务");
     let snap = store.load_snapshot(&started.instance_id).await.unwrap();
-    assert!(snap.candidates.is_empty(), "无 resolver 不落候选池");
+    let tok = snap
+        .tokens
+        .iter()
+        .find(|t| t.node_bpmn_id == "review")
+        .expect("review 令牌存在");
+    assert_eq!(tok.state, TokenState::Incident, "空解析停靠 Incident");
+    assert!(snap.candidates.is_empty(), "不落候选池");
 }
 
 #[tokio::test]
@@ -236,7 +245,7 @@ async fn mixed_expression_positions_and_users() {
       <process id="mix" isExecutable="true">
         <startEvent id="s"/>
         <sequenceFlow id="f0" sourceRef="s" targetRef="t"/>
-        <userTask id="t" name="混合审批" cmx:candidates="position(cfo), user(u_fixed)"/>
+        <userTask id="t" name="混合审批"/>
         <sequenceFlow id="f1" sourceRef="t" targetRef="done"/>
         <endEvent id="done"/>
       </process></definitions>"#;

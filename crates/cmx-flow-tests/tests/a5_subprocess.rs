@@ -12,17 +12,17 @@ const EMBEDDED_FLOW: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
   <process id="embedded_flow" name="含嵌入子流程" isExecutable="true">
     <startEvent id="start"/>
     <sequenceFlow id="e0" sourceRef="start" targetRef="apply"/>
-    <userTask id="apply" name="申请" flowable:assignee="u"/>
+    <userTask id="apply" name="申请"/>
     <sequenceFlow id="e1" sourceRef="apply" targetRef="block"/>
     <subProcess id="block" name="审核块">
       <startEvent id="bstart"/>
       <sequenceFlow id="b0" sourceRef="bstart" targetRef="review"/>
-      <userTask id="review" name="块内复核" flowable:assignee="r"/>
+      <userTask id="review" name="块内复核"/>
       <sequenceFlow id="b1" sourceRef="review" targetRef="bend"/>
       <endEvent id="bend"/>
     </subProcess>
     <sequenceFlow id="e2" sourceRef="block" targetRef="notify"/>
-    <userTask id="notify" name="通知" flowable:assignee="n"/>
+    <userTask id="notify" name="通知"/>
     <sequenceFlow id="e3" sourceRef="notify" targetRef="done"/>
     <endEvent id="done"/>
   </process>
@@ -30,7 +30,8 @@ const EMBEDDED_FLOW: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 
 fn engine_with() -> (Engine<InMemoryStore>, InMemoryStore) {
     let store = InMemoryStore::new();
-    let engine = Engine::new(store.clone());
+    let mut engine = Engine::new(store.clone());
+    cmx_flow_tests::install_approval(&mut engine, &[("embedded_flow", &[cmx_flow_tests::spec("apply", "user(u)").mi("single", "", "", ""), cmx_flow_tests::spec("review", "user(r)").mi("single", "", "", ""), cmx_flow_tests::spec("notify", "user(n)").mi("single", "", "", "")])]);
     engine.deploy(compile(EMBEDDED_FLOW).expect("编译")).expect("部署");
     (engine, store)
 }
