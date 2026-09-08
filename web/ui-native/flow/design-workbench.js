@@ -110,7 +110,7 @@ const state = {
   propTab: 'node',       // property 区页签：node=节点属性 | model=数据模型（变量声明）| sim=模拟
   // 设计态模拟（试跑，后端 /definitions/simulate）：facts 表单 / 发起人·组织 / JSON override /
   //   结果 trace / 已高亮的画布元素 id（清除用）。
-  sim: { facts: {}, initiator: '', org: '', raw: '', result: null, running: false, marked: [] },
+  sim: { facts: {}, initiator: '', org: '', raw: '', result: null, running: false, marked: [], orgs: [] },
   // 版本对比（diff，纯前端）：va/vb=选中的两版本('' =草稿/当前画布)；result={added,removed,modified}；
   //   running 期间禁重入；marked=已高亮的画布元素 id。null=未进入对比。
   diff: null,
@@ -958,7 +958,24 @@ function dataModelPanelHtml () {
 // ═══════════════ 「模拟」页签：设计态试跑（后端 /definitions/simulate，无持久实例、无副作用） ═══════════════
 // 给样例变量试跑当前画布：算令牌路径 / 网关分支 / userTask 办理人 / businessRuleTask 决策输出，
 // 结果渲成 trace 列表 + 画布高亮（复用 ops-console 的 canvas.addMarker 技法，见 styleCss 的 .flow-sim-*）。
+// 组织目录（orgId 的 datalist 建议）：与审批定义工作台同源（/approval-defs/orgs）。
+// 拿不到/为空不重试，退化为纯手填——试跑不因组织目录不可用而不可用。
+let simOrgsLoading = false
+let simOrgsLoaded = false
+async function loadSimOrgs () {
+  if (simOrgsLoading || simOrgsLoaded) return
+  simOrgsLoading = true
+  try {
+    const d = await apiJson('/api/flow/approval-defs/orgs', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' })
+    state.sim.orgs = (d && d.orgs) || []
+    simOrgsLoaded = true
+    if (state.propTab === 'sim') refreshProp()
+  } catch { simOrgsLoaded = true }
+  simOrgsLoading = false
+}
+
 function simPanelHtml () {
+  loadSimOrgs()
   recomputeVarPaths()
   const scalars = (state.varPaths || []).filter((p) => !['OBJECT', 'ARRAY'].includes(p.type))
   const factField = (p) => {
@@ -983,8 +1000,9 @@ function simPanelHtml () {
       <div class="flow-sim-facts">${facts}</div>
       <div class="flow-sim-ctx">
         <label class="flow-sim-f"><span>发起人 <code>initiator</code></span><input data-sim-init value="${esc(state.sim.initiator)}" placeholder="如 u_applicant"></label>
-        <label class="flow-sim-f"><span>组织 <code>orgId</code></span><input data-sim-org value="${esc(state.sim.org)}" placeholder="如 fin_bj"></label>
+        <label class="flow-sim-f"><span>组织 <code>orgId</code></span><input data-sim-org list="flow-sim-orgs" value="${esc(state.sim.org)}" placeholder="留空=自动（发起人主属→默认组织）"></label>
       </div>
+      <datalist id="flow-sim-orgs">${(state.sim.orgs || []).map((o) => `<option value="${esc(o.id)}">${esc([o.name, o.code].filter(Boolean).join(' · '))}</option>`).join('')}</datalist>
       <details class="flow-sim-adv" ${state.sim.raw ? 'open' : ''}><summary>高级：JSON 变量（合并覆盖上方表单）</summary>
         <textarea data-sim-raw rows="3" placeholder='{"amount":30000}'>${esc(state.sim.raw)}</textarea></details>
       <button class="flow-btn primary block" data-sim-run ${state.sim.running ? 'disabled' : ''}><ui5-icon name="${state.sim.running ? 'pending' : 'play'}"></ui5-icon> ${state.sim.running ? '模拟中…' : '运行模拟'}</button>
@@ -998,7 +1016,16 @@ function simResultHtml (r) {
   const warn = (r.warnings || []).length ? `<div class="flow-sim-warn">${r.warnings.map((w) => `<div><ui5-icon name="alert"></ui5-icon> ${esc(w)}</div>`).join('')}</div>` : ''
   const row = (ic, node, txt, bad) => `<div class="flow-sim-row ${bad ? 'bad' : ''}"><ui5-icon name="${ic}"></ui5-icon><b>${esc(node)}</b><span>${txt}</span></div>`
   const gws = (r.gateways || []).map((g) => row('decision', g.node, `${esc(g.type)} → ${(g.taken || []).map(esc).join(', ') || '（无分支）'}`, !(g.taken || []).length)).join('')
-  const uts = (r.userTasks || []).map((u) => row('employee', u.node, (u.assignees || []).length ? `办理人：${u.assignees.map(esc).join(', ')}` : '<em>未解析到办理人</em>', !(u.assignees || []).length)).join('')
+  // 办理人行：办理人 · 处理方式 · 生效组织（继承落点）· 表单绑定——P0 抽离后试跑即预演审批定义。
+  const MODE_LB = { SINGLE: '单签', ANY: '或签', PARALLEL_COUNTERSIGN: '并行会签', SEQUENTIAL_COUNTERSIGN: '串行会签' }
+  const FMODE_LB = { approve: '审批', edit: '可编辑', readonly: '只读' }
+  const uts = (r.userTasks || []).map((u) => {
+    const bits = [(u.assignees || []).length ? `办理人：${u.assignees.map(esc).join(', ')}` : '<em>未解析到办理人</em>']
+    if (u.mode) bits.push(esc(MODE_LB[u.mode] || u.mode))
+    if (u.resolvedFromOrg) bits.push(`生效组织 ${esc(u.resolvedFromOrg)}`)
+    if (u.formKey) bits.push(`表单 ${esc(u.formKey)}${u.formMode ? `（${esc(FMODE_LB[u.formMode] || u.formMode)}）` : ''}`)
+    return row('employee', u.node, bits.join(' · '), !(u.assignees || []).length)
+  }).join('')
   const dcs = (r.decisions || []).map((d) => row('table-view', d.node, `${esc(d.decisionKey)} → 命中 ${(d.matchedRules || []).length} 条 · ${esc(JSON.stringify(d.outputs || {}))}`)).join('')
   const subs = (r.subflows || []).map((s) => row('process', s.node, `子流程 → ${esc(s.target || '?')}`)).join('')
   const sts = (r.serviceTasks || []).map((s) => row('activity-2', s.node, esc(s.externalTopic ? `外部 topic：${s.externalTopic}` : s.delegate || '服务任务'))).join('')
