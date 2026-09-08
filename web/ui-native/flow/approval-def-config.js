@@ -392,7 +392,7 @@ async function loadCoverage () {
 async function ensureParentCfg () {
   const node = state.selId
   const cov = state.coverage && (state.coverage.nodes || []).find((n) => n.nodeBpmnId === node)
-  if (!node || !cov || !cov.resolved || !cov.resolvedFromOrg || cov.resolvedFromOrg === state.orgId) {
+  if (!node || !isApprovalNode(node) || !cov || !cov.resolved || !cov.resolvedFromOrg || cov.resolvedFromOrg === state.orgId) {
     state.parentCfg = null
     refreshProperty()
     return
@@ -794,8 +794,16 @@ function propertyHtml () {
       <div class="apw-cov-list">${coverageListHtml()}</div>
       <div class="apw-empty small">提交发起时逐节点解析，缺一即被<b>提交闸</b>拦截并列全缺失清单。</div>`
   }
+  const info = canvasElementInfo(node)
+  if (info && !/UserTask$/.test(info.type)) {
+    // 非 userTask（开始/结束事件、网关等流程走向节点）不承载审批办理，不给配置入口
+    return `<div class="apc-prop-head">
+        <div><b>${esc(info.name || node)}</b><span>${esc(node)} · 流程走向节点</span></div>
+      </div>
+      <div class="apw-empty small">该节点为<b>流程走向节点</b>（事件 / 网关），不承载审批办理，无需配置审批人。<br>仅 ${'<b>userTask</b>'} 审批节点（如「发起人确认」「主数据审批」）需要配置。</div>`
+  }
   const cfg = state.localNodes[node] || emptyNodeCfg()
-  const name = (cov && cov.nodeName) || node
+  const name = (cov && cov.nodeName) || (info && info.name) || node
   return `<div class="apc-prop-head">
       <div><b>${esc(name)}</b><span>${esc(node)} · ${esc(cov ? (cov.resolved ? '生效来自 ' + orgName(cov.resolvedFromOrg) : '本组织链未解析') : '')}</span></div>
       ${cov ? `<span class="flow-tag ${cov.resolved ? (cov.resolvedFromOrg === state.orgId ? 'brand' : '') : 'warn'}">${cov.resolved ? (cov.resolvedFromOrg === state.orgId ? '本组织生效' : '继承生效') : '未解析'}</span>` : ''}
@@ -808,6 +816,27 @@ function propertyHtml () {
       ${inheritBlockHtml(cfg, cov)}
       ${cfg.inherit ? '' : cfgEditorHtml(cfg)}
     </div>`
+}
+
+/** 画布元素信息（type/name）——判定审批节点口径用；registry 未就绪返回 null。 */
+function canvasElementInfo (id) {
+  if (!id) return null
+  try {
+    const el = state.modeler && state.modeler.get('elementRegistry').get(id)
+    if (!el) return null
+    const bo = el.businessObject || {}
+    return { type: bo.$type || el.type || '', name: bo.name || null }
+  } catch { return null }
+}
+
+/** 该节点是否审批节点（bpmn userTask，与后端 IR/提交闸口径一致）；
+ *  registry 不可用时回退 coverage 清单（后端只列 userTask）。 */
+function isApprovalNode (id) {
+  if (!id) return false
+  const info = canvasElementInfo(id)
+  if (info) return /UserTask$/.test(info.type)
+  const cov = state.coverage && (state.coverage.nodes || []).find((n) => n.nodeBpmnId === id)
+  return !!cov
 }
 
 /** 继承上级块：开=显示生效来源 + 上级生效值；关=完整编辑器。
@@ -1039,7 +1068,10 @@ function buildSaveDiff () {
   const cov = state.coverage && state.coverage.nodes ? state.coverage.nodes : []
   const names = {}
   for (const n of cov) names[n.nodeBpmnId] = n.nodeName || n.nodeBpmnId
-  const ids = new Set([...cov.map((n) => n.nodeBpmnId), ...Object.keys(state.localNodes)])
+  const ids = new Set([
+    ...cov.map((n) => n.nodeBpmnId),
+    ...Object.keys(state.localNodes).filter(isApprovalNode),
+  ])
   const rows = []
   for (const id of ids) {
     const local = state.localNodes[id]
@@ -1087,8 +1119,11 @@ async function doSaveOk () {
     const root = currentRoot()
     const noteEl = root && root.querySelector('[data-apw-note]')
     state.note = ((noteEl && noteEl.value) || '').trim()
+    // 只保存审批节点（防御历史脏数据：非 userTask 的误配置不外发，保存后自然清除）
     const nodes = {}
-    for (const [k, v] of Object.entries(state.localNodes)) nodes[k] = normalizeForSave(v)
+    for (const [k, v] of Object.entries(state.localNodes)) {
+      if (isApprovalNode(k)) nodes[k] = normalizeForSave(v)
+    }
     const d = await apiPost('/approval-defs/save', {
       defKey: state.defKey, orgId: state.orgId,
       content: { nodes }, note: state.note || null,
