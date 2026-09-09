@@ -1,0 +1,56 @@
+# cmx-flow-server 容器配置模板（挂载覆盖 /app/config；数据库/Redis 为占位地址）
+# 宿主侧服务用 host.docker.internal（docker run 需 --add-host=...:host-gateway）。
+
+[server]
+host = "0.0.0.0"
+port = 8091
+log_dir = "logs"
+log_level = "info"
+graceful_timeout_secs = 10
+
+# fico-db=运行态+定义库（default）；primary=候选人/组织库
+[[databases]]
+db_id = "fico-db"
+db_name = "流程引擎库"
+db_type = "postgres"
+db_url = "postgres://postgres:postgres@host.docker.internal:5432/cmx_fico"
+default = true
+
+[[databases]]
+db_id = "primary"
+db_name = "候选人/组织库"
+db_type = "postgres"
+db_url = "postgres://postgres:postgres@host.docker.internal:5432/cmxlocal"
+default = false
+
+# 认证（与平台对齐；★ jwt_secret 必须 = 平台签发 JWT 的密钥，生产换掉开发默认值）
+[auth]
+mode = "jwt"
+jwt_alg = "HS256"
+jwt_secret = "a7k9m2p4x8q1w5e3r6t0y7u2i9o4p1"
+jwt_tenant_claim = "tenant"
+jwt_roles_claim = "roles"
+api_keys = "cmx_sk_dev_A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6:default"
+
+# 页面资产（镜像内随包 cmx-container/assets/flow）
+[assets]
+ui_native_dir = "/app/assets/flow/web/ui-native"
+ui_html_dir = "/app/assets/flow/web/ui-html"
+
+[service_rpc]
+default_transport = "http"
+nacos_group = "DEFAULT_GROUP"
+timeout_ms = 30000
+retry_max = 1
+
+[service_rpc.services]
+mdm = { url = "http://127.0.0.1:8095", discovery = "cmx-mdm-server" }
+# 决策集成（可选）：FLOW_RULES_MODE=http + FLOW_RULES_DECISIONS=key1,key2 后解开下行
+# rules = { url = "http://127.0.0.1:8094", discovery = "cmx-rulesengine" }
+
+[flow]
+db_id = "fico-db"
+
+# R4.2 多副本缓存（配了即强需求，init 失败终止启动）
+[redis]
+url = "redis://host.docker.internal:6379/15"
