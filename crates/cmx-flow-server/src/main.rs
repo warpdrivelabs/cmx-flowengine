@@ -19,8 +19,10 @@
 
 use cmx_flow_app::openapi::flow_openapi;
 use cmx_flow_app::{
-    IAM_DB_ID, flow_routes, flow_routes_v1, spawn_async_job_poller, spawn_timer_poller,
+    FlowCoreModule, FlowV1Module, FlowError, IAM_DB_ID, ModuleSet, spawn_async_job_poller,
+    spawn_timer_poller,
 };
+use cmx_form::serve::{FormPagesModule, PageServeConfig};
 use cmx_web_chassis::{BannerSpec, ChassisConfig, ServiceSpec, run};
 use utoipa_swagger_ui::SwaggerUi;
 
@@ -60,38 +62,12 @@ async fn main() -> cmx_web_chassis::Result<()> {
         .tagline("  MEGA Flow · 流程引擎微服务 · cmx-web-chassis ")
         .stops(vec![(0, 230, 170), (0, 140, 255), (90, 90, 255)]);
 
-    // 路由（S3 headless + 监控大盘）：
+    // 路由（S3 headless + 监控大盘）——bin 组合根：
     //   - 根路径 /  → 引擎监控大盘 HTML（自包含单页，轮询 /api/flow/v1/stats）。
     //   - v1 正式契约 /api/flow/v1/*（含 SSE /events、/stats）+ 旧 /api/flow/*（兼容并存），二者经认证中间件。
     //   - OpenAPI 文档 /api/flow/v1/openapi.json + swagger UI /api/flow/v1/docs（**免认证**，公开文档）。
-    //
-    // chassis 默认把 router nest 到 /api 下；这里改用 nest_api(false) 自己 nest，好让根大盘 `/` 逃出 /api。
-    let authed = flow_routes_v1::<()>()
-        .merge(flow_routes::<()>())
-        // 可观测中间件（内层，夹在认证之后）：next.run 时 auth 已建 scope，故能采集身份。
-        .layer(axum::middleware::from_fn(cmx_flow_app::observe_middleware))
-        // 认证中间件（外层，先跑）：建租户/用户 scope。
-        .layer(axum::middleware::from_fn(cmx_flow_app::auth_middleware));
-    let api_router = axum::Router::new()
-        .merge(authed)
-        // 前端页只读投递（native + html）：流程微服务自持自己的 3 native + 1 html 页，字节对齐门户
-        // 信封，供门户 F3 反代取页请求；独立运行时也自投递自己的界面。免认证（静态内容，且门户
-        // 反代注入服务身份），故挂在 authed 之外、与 swagger 同层。
-        // 资产目录遵循规范 v2；错误体经 FlowError 保持历史 code=4 语义。
-        .merge(cmx_form::serve::frontend_pages_routes::<(), cmx_flow_app::FlowError>(
-            cmx_form::serve::PageServeConfig::from_assets(),
-        ));
-    let app_router = axum::Router::new()
-        // 根路径 → 业务监控大盘（流程域：实例/待办/定义/协作…；免认证，轮询 /api/flow/v1/stats）。
-        .route("/", axum::routing::get(cmx_flow_app::dashboard::dashboard))
-        // Swagger UI：用**完整外部路径** `/api/flow/v1/docs` 挂在 /api nest 之外。
-        // 若挂进 api_router（nest 到 /api），SwaggerUi 内部的尾斜杠重定向按自身 base(`/flow/v1/docs`)
-        // 生成 → 丢失外层 `/api` 前缀 → `/api/flow/v1/docs` 跳到 `/flow/v1/docs/`(404)。用完整路径即修复。
-        .merge(
-            SwaggerUi::new("/api/flow/v1/docs")
-                .url("/api/flow/v1/openapi.json", flow_openapi()),
-        )
-        .nest("/api", api_router);
+    // 模块化装配（authed / open 双切片）见 [`build_app_router`]，与路由契约测试共用。
+    let app_router = build_app_router();
 
     // 通用技术监控（chassis 默认在 /_mon 挂技术页 + 起系统采样器）：这里注入 flow 的身份读取器，
     // 好让请求遥测面板显示租户/用户/角色（读 tenant.rs 的 task_local scope；不在 scope 时匿名）。
@@ -193,4 +169,142 @@ async fn main() -> cmx_web_chassis::Result<()> {
     // 否则 Err 路径会跳过注销（实例要等 Nacos 心跳超时才摘除）。
     cmx_service_base::shutdown_infra().await;
     result
+}
+
+// ============================================================================
+// bin 组合根装配（模块化）
+// ============================================================================
+
+/// authed 切片：flow 业务路由（v1 正式契约 + 旧兼容契约，同 inner 表双前缀）。
+///
+/// 返回**未加层**的路由器——main 按现状序「observe（内）→ auth（外）」加层；路由契约
+/// 测试直接探测本函数（auth 中间件包裹整个路由器、对无凭证请求统一 401，会掩盖
+/// 405/404 区分，故探测须在加层前）。
+fn build_authed_router() -> axum::Router {
+    ModuleSet::<()>::new(vec![])
+        // v1 在前、旧前缀在后：与改造前 `flow_routes_v1().merge(flow_routes())` 顺序一致。
+        .with(Box::new(FlowV1Module))
+        .with(Box::new(FlowCoreModule))
+        .fold()
+}
+
+/// open 切片：前端页只读投递（native + html），免认证。
+///
+/// 流程微服务自持自己的 3 native + 1 html 页，字节对齐门户信封，供门户 F3 反代取页请求；
+/// 独立运行时也自投递自己的界面。免认证（静态内容，且门户反代注入服务身份），挂在
+/// authed 之外、与 swagger 同层；**现状无任何中间件层，保持不新增**。资产目录遵循规范
+/// v2；错误体经 `FlowError` 保持历史 code=4 语义。
+fn build_open_router() -> axum::Router {
+    ModuleSet::<()>::new(vec![])
+        .with(Box::new(FormPagesModule::<FlowError>::new(
+            PageServeConfig::from_assets(),
+        )))
+        .fold()
+}
+
+/// 全量装配：根级（大盘 + Swagger）+ `/api`（authed 切片 + open 切片）。
+///
+/// 中间件层序保持现状：可观测（内层，夹在认证之后——next.run 时 auth 已建 scope，
+/// 故能采集身份）→ 认证（外层，先跑，建租户/用户 scope）。Swagger UI 用**完整外部
+/// 路径** `/api/flow/v1/docs` 挂在 /api nest 之外——若挂进 api_router（nest 到 /api），
+/// SwaggerUi 内部的尾斜杠重定向按自身 base(`/flow/v1/docs`) 生成 → 丢失外层 `/api`
+/// 前缀 → `/api/flow/v1/docs` 跳到 `/flow/v1/docs/`(404)。用完整路径即修复。
+fn build_app_router() -> axum::Router {
+    let authed = build_authed_router()
+        .layer(axum::middleware::from_fn(cmx_flow_app::observe_middleware))
+        .layer(axum::middleware::from_fn(cmx_flow_app::auth_middleware));
+    let api_router = axum::Router::new().merge(authed).merge(build_open_router());
+    axum::Router::new()
+        // 根路径 → 业务监控大盘（流程域：实例/待办/定义/协作…；免认证，轮询 /api/flow/v1/stats）。
+        .route("/", axum::routing::get(cmx_flow_app::dashboard::dashboard))
+        .merge(
+            SwaggerUi::new("/api/flow/v1/docs")
+                .url("/api/flow/v1/openapi.json", flow_openapi()),
+        )
+        .nest("/api", api_router)
+}
+
+// ============================================================================
+// 路由契约守护（bin 装配级）
+// ============================================================================
+
+#[cfg(test)]
+mod route_contract {
+    //! 静态清单以改造前 main.rs 逐条抄录（改造后不变即零回归）。
+    //!
+    //! 探测法：flow 路由全部为 GET/POST（RouteMethod 结构性排除 DELETE/PUT/PATCH），以
+    //! **OPTIONS** 探测——命中已有路径返回 405（方法不符），未命中 404；不触发任何
+    //! handler。authed 切片在加层前探测（原因见 [`super::build_authed_router`]）。
+
+    use super::{build_app_router, build_authed_router, build_open_router};
+    use axum::body::Body;
+    use axum::http::{Request, StatusCode};
+    use tower::ServiceExt;
+
+    /// authed 切片（改造前 main.rs 挂载清单抽样：旧前缀 + v1 正式契约各代表端点）。
+    const AUTHED: &[&str] = &[
+        "/flow/definitions/list",
+        "/flow/v1/stats",
+        "/flow/v1/events",
+    ];
+
+    /// open / 根级（改造前 main.rs 挂载清单：大盘、Swagger、页面端点——参数化段以具体 id 探测）。
+    const OPEN_OR_ROOT: &[&str] = &[
+        "/",
+        "/api/flow/v1/docs",
+        "/api/flow/v1/openapi.json",
+        "/api/native-pages",
+        "/api/native-pages/batch",
+        "/api/native-pages/probe-id",
+        "/api/html-pages",
+        "/api/html-pages/batch",
+        "/api/html-pages/probe-id",
+    ];
+
+    async fn probe(router: axum::Router, method: &str, path: &str) -> StatusCode {
+        let req = Request::builder()
+            .method(method)
+            .uri(path)
+            .body(Body::empty())
+            .unwrap();
+        router.oneshot(req).await.unwrap().status()
+    }
+
+    #[tokio::test]
+    async fn authed_paths_mounted() {
+        let router = build_authed_router();
+        for path in AUTHED {
+            let status = probe(router.clone(), "OPTIONS", path).await;
+            assert_ne!(status, StatusCode::NOT_FOUND, "authed 路径丢失: {path}");
+        }
+    }
+
+    #[tokio::test]
+    async fn open_and_root_paths_mounted() {
+        let router = build_app_router();
+        for path in OPEN_OR_ROOT {
+            let status = probe(router.clone(), "OPTIONS", path).await;
+            assert_ne!(status, StatusCode::NOT_FOUND, "open/根级路径丢失: {path}");
+        }
+    }
+
+    #[tokio::test]
+    async fn open_slice_mounts_without_auth_layers() {
+        // 防误把 form.pages 挂进 authed（免认证面被收窄属行为回归）：open 切片自身
+        // （不加层）可直接探测到页面端点。
+        let router = build_open_router();
+        for path in ["/native-pages", "/html-pages"] {
+            let status = probe(router.clone(), "OPTIONS", path).await;
+            assert_ne!(status, StatusCode::NOT_FOUND, "open 切片路径丢失: {path}");
+        }
+    }
+
+    #[tokio::test]
+    async fn unknown_path_is_404() {
+        let router = build_app_router();
+        for path in ["/api/__definitely_absent__", "/__definitely_absent__"] {
+            let status = probe(router.clone(), "OPTIONS", path).await;
+            assert_eq!(status, StatusCode::NOT_FOUND, "未注册路径竟命中: {path}");
+        }
+    }
 }

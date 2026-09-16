@@ -36,6 +36,7 @@ pub mod event_outbox;
 pub mod event_store;
 pub mod handlers;
 pub mod identity;
+pub mod module;
 pub mod observe;
 pub mod openapi;
 pub mod publish_gate;
@@ -58,6 +59,9 @@ pub use engine::{
 };
 pub use resp::{ApiResp, FlowError, Result};
 pub use tenant::{TenantCtx, current_tenant, current_user, identity_snapshot};
+// 路由装配契约与组合器（真源 cmx-engine-kit；bin 组合根经本 crate 引用，免加依赖）。
+pub use cmx_engine_kit::routes::{ModuleRoutes, ModuleSet};
+pub use module::{FlowCoreModule, FlowV1Module};
 
 use axum::Router;
 use axum::routing::{get, post, MethodRouter};
