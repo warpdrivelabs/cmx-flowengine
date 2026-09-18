@@ -74,7 +74,7 @@ fn all_edges(node: &FlowNode) -> Vec<(String, NodeId)> {
         .collect()
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct SimulateReq {
     /// 直接给 BPMN XML（设计器发当前画布 XML，含未保存改动）。优先于 key+version。
@@ -97,6 +97,16 @@ pub struct SimulateReq {
 }
 
 /// POST /flow/definitions/simulate —— 设计态试跑，返回路径 + 分支 + 办理人 + 决策 trace。
+#[utoipa::path(
+    post,
+    path = "/api/flow/v1/definitions/simulate",
+    tag = "定义",
+    summary = "设计态模拟试跑（路径/分支/办理人/决策，无持久实例）",
+    request_body(content = SimulateReq, description = "{bpmnXml? | key?+version?, variables?, decisionInputs?…}"),
+    responses(
+        (status = 200, description = "统一信封 {code,msg,data}", body = ApiResp<Value>),
+    )
+)]
 pub async fn simulate_definition(Json(req): Json<SimulateReq>) -> Result<Json<ApiResp<Value>>> {
     let rt = flow().await?;
 

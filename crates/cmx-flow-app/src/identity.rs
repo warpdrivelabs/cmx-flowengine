@@ -31,6 +31,16 @@ fn store() -> IdentityStore {
 }
 
 /// POST /identity/mode —— 返回 {mode, editable}。前端据此决定是否挂身份管理工作台。
+#[utoipa::path(
+    post,
+    path = "/api/flow/v1/identity/mode",
+    tag = "身份",
+    summary = "探测身份模式（local/external）",
+    request_body(content = Value, description = "无请求体（可省略 body）"),
+    responses(
+        (status = 200, description = "统一信封 {code,msg,data}", body = ApiResp<Value>),
+    )
+)]
 pub async fn get_mode() -> Result<Json<ApiResp<Value>>> {
     let local = identity_is_local();
     Ok(Json(ApiResp::ok(json!({
@@ -40,13 +50,23 @@ pub async fn get_mode() -> Result<Json<ApiResp<Value>>> {
 }
 
 /// 实体列表请求（entity ∈ orgs|roles|positions|users）。
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, utoipa::ToSchema)]
 pub struct IdentityListReq {
     /// 身份实体类型：orgs / roles / positions / users。
     entity: String,
 }
 
 /// POST /identity/list —— 实体列表。
+#[utoipa::path(
+    post,
+    path = "/api/flow/v1/identity/list",
+    tag = "身份",
+    summary = "内建身份实体列表（orgs/roles/positions/users）",
+    request_body(content = IdentityListReq, description = "{entity}"),
+    responses(
+        (status = 200, description = "统一信封 {code,msg,data}", body = ApiResp<Value>),
+    )
+)]
 pub async fn list(Json(req): Json<IdentityListReq>) -> Result<Json<ApiResp<Value>>> {
     let e = parse_entity(&req.entity)?;
     let rows = store()
@@ -57,7 +77,7 @@ pub async fn list(Json(req): Json<IdentityListReq>) -> Result<Json<ApiResp<Value
 }
 
 /// 实体 upsert 请求（entity + 实体行 JSON）。
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, utoipa::ToSchema)]
 pub struct IdentityUpsertReq {
     /// 身份实体类型：orgs / roles / positions / users。
     entity: String,
@@ -66,6 +86,16 @@ pub struct IdentityUpsertReq {
 }
 
 /// POST /identity/upsert —— 新增/更新。external 模式拒绝写（只 local 可编辑）。
+#[utoipa::path(
+    post,
+    path = "/api/flow/v1/identity/upsert",
+    tag = "身份",
+    summary = "upsert 内建身份实体（仅 local 可写）",
+    request_body(content = IdentityUpsertReq, description = "{entity, data}"),
+    responses(
+        (status = 200, description = "统一信封 {code,msg,data}", body = ApiResp<Value>),
+    )
+)]
 pub async fn upsert(Json(req): Json<IdentityUpsertReq>) -> Result<Json<ApiResp<Value>>> {
     if !identity_is_local() {
         return Err(crate::resp::biz_err(
@@ -81,7 +111,7 @@ pub async fn upsert(Json(req): Json<IdentityUpsertReq>) -> Result<Json<ApiResp<V
 }
 
 /// 实体删除请求。
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, utoipa::ToSchema)]
 pub struct IdentityDeleteReq {
     /// 身份实体类型：orgs / roles / positions / users。
     entity: String,
@@ -90,6 +120,16 @@ pub struct IdentityDeleteReq {
 }
 
 /// POST /identity/delete —— 软删除。
+#[utoipa::path(
+    post,
+    path = "/api/flow/v1/identity/delete",
+    tag = "身份",
+    summary = "软删除内建身份实体（仅 local 可写）",
+    request_body(content = IdentityDeleteReq, description = "{entity, id}"),
+    responses(
+        (status = 200, description = "统一信封 {code,msg,data}", body = ApiResp<Value>),
+    )
+)]
 pub async fn delete(Json(req): Json<IdentityDeleteReq>) -> Result<Json<ApiResp<Value>>> {
     if !identity_is_local() {
         return Err(crate::resp::biz_err("当前为外接身份模式（external），内建身份只读"));
@@ -103,7 +143,7 @@ pub async fn delete(Json(req): Json<IdentityDeleteReq>) -> Result<Json<ApiResp<V
 }
 
 /// 设置用户角色集合请求。
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct SetUserRolesReq {
     /// 用户 id。
@@ -114,6 +154,16 @@ pub struct SetUserRolesReq {
 }
 
 /// POST /identity/users/roles —— 设置用户角色集合（全量覆盖）。
+#[utoipa::path(
+    post,
+    path = "/api/flow/v1/identity/users/roles",
+    tag = "身份",
+    summary = "设置用户角色集合（全量覆盖）",
+    request_body(content = SetUserRolesReq, description = "{userId, roleIds?}"),
+    responses(
+        (status = 200, description = "统一信封 {code,msg,data}", body = ApiResp<Value>),
+    )
+)]
 pub async fn set_user_roles(Json(req): Json<SetUserRolesReq>) -> Result<Json<ApiResp<Value>>> {
     if !identity_is_local() {
         return Err(crate::resp::biz_err("当前为外接身份模式（external），内建身份只读"));

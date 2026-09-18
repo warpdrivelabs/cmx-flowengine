@@ -119,6 +119,19 @@ pub struct SseQuery {
 ///
 /// 按当前租户过滤（认证中间件建的 scope）；可选 `?user=` 再按办理人筛 task 事件。
 /// 每条事件：`event: <名>`（instance.started 等）+ `data: <FlowEvent JSON>`。
+/// SSE 生命周期事件流（GET 例外：EventSource 只能 GET；jwt 模式先 POST /sse/ticket 铸票）。
+#[utoipa::path(
+    get,
+    path = "/api/flow/v1/events",
+    tag = "实时",
+    summary = "SSE 生命周期事件流（第三方 UI 增量刷新替轮询）",
+    params(
+        ("user" = Option<String>, Query, description = "只推 assignee = 此 user 的 task 事件（可选；tenant 由认证上下文定，防跨租户越权）"),
+    ),
+    responses(
+        (status = 200, content_type = "text/event-stream", description = "SSE 流：event: <instance.started 等> + data: <FlowEvent JSON>"),
+    )
+)]
 pub async fn sse_events(
     Query(q): Query<SseQuery>,
 ) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {

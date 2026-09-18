@@ -249,7 +249,7 @@ pub async fn get_groups(db_id: &str) -> Result<Vec<(i64, String)>, String> {
 
 /// 一条订阅规则：规则内三维 AND（eventTypes × groupIds × keyPatterns，空 = 不限）、
 /// 跨规则 OR、数组序 = 命中序；全空且 enabled = 匹配全部（网关形态）。
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct SubRule {
     /// 规则名（≤64 字符；同订阅者内唯一；命中后落投递行 matched_rule 快照）。

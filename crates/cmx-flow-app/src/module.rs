@@ -9,6 +9,7 @@
 use axum::Router;
 
 use cmx_engine_kit::routes::ModuleRoutes;
+use utoipa::OpenApi as _;
 
 use crate::{flow_routes, flow_routes_v1};
 
@@ -27,6 +28,9 @@ impl<S: Clone + Send + Sync + 'static> ModuleRoutes<S> for FlowCoreModule {
     fn module_name(&self) -> &'static str {
         "flow.core"
     }
+
+    // 刻意不接 api_doc()：文档以 v1 正式契约为唯一口径（FlowV1Module），旧前缀是同组
+    // handler 的兼容别名不单列；且 engine-kit merge 按 path 浅比较，两切片路径全同会静默互吞。
 }
 
 /// v1 正式契约 `/flow/v1/*`（S3 headless；含 SSE/票据/协同 v1_extras）。
@@ -43,5 +47,9 @@ impl<S: Clone + Send + Sync + 'static> ModuleRoutes<S> for FlowV1Module {
 
     fn module_name(&self) -> &'static str {
         "flow.v1"
+    }
+
+    fn api_doc(&self) -> Option<utoipa::openapi::OpenApi> {
+        Some(crate::openapi::FlowV1ApiDoc::openapi())
     }
 }

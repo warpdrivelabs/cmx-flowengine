@@ -17,7 +17,7 @@
  *   curl -X POST http://127.0.0.1:8091/api/flow/definitions/list
  */
 
-use cmx_flow_app::openapi::flow_openapi;
+use cmx_flow_app::openapi::openapi_seed;
 use cmx_flow_app::{
     FlowCoreModule, FlowV1Module, FlowError, IAM_DB_ID, ModuleSet, spawn_async_job_poller,
     spawn_timer_poller,
@@ -177,15 +177,20 @@ async fn main() -> cmx_web_chassis::Result<()> {
 
 /// authed 切片：flow 业务路由（v1 正式契约 + 旧兼容契约，同 inner 表双前缀）。
 ///
-/// 返回**未加层**的路由器——main 按现状序「observe（内）→ auth（外）」加层；路由契约
-/// 测试直接探测本函数（auth 中间件包裹整个路由器、对无凭证请求统一 401，会掩盖
-/// 405/404 区分，故探测须在加层前）。
-fn build_authed_router() -> axum::Router {
+/// 模块清单（**唯一装配真源**）：路由 `fold()` 与文档 `merged_openapi()` 同源驱动——
+/// 新增路由模块只改此处一处，去重守卫 + 文档聚合自动跟随。
+fn build_modules() -> ModuleSet<()> {
     ModuleSet::<()>::new(vec![])
         // v1 在前、旧前缀在后：与改造前 `flow_routes_v1().merge(flow_routes())` 顺序一致。
         .with(Box::new(FlowV1Module))
         .with(Box::new(FlowCoreModule))
-        .fold()
+}
+
+/// 返回**未加层**的路由器——main 按现状序「observe（内）→ auth（外）」加层；路由契约
+/// 测试直接探测本函数（auth 中间件包裹整个路由器、对无凭证请求统一 401，会掩盖
+/// 405/404 区分，故探测须在加层前）。
+fn build_authed_router() -> axum::Router {
+    build_modules().fold()
 }
 
 /// open 切片：前端页只读投递（native + html），免认证。
@@ -219,7 +224,7 @@ fn build_app_router() -> axum::Router {
         .route("/", axum::routing::get(cmx_flow_app::dashboard::dashboard))
         .merge(
             SwaggerUi::new("/api/flow/v1/docs")
-                .url("/api/flow/v1/openapi.json", flow_openapi()),
+                .url("/api/flow/v1/openapi.json", build_modules().merged_openapi(openapi_seed())),
         )
         .nest("/api", api_router)
 }

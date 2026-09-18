@@ -20,6 +20,16 @@ use crate::tenant::{current_tenant, in_scope};
 
 /// POST /stats —— 聚合引擎全状态（监控大盘数据源，无参）。
 /// 任一子查询失败不致命（表可能未建）——降级为 0/空，保证大盘总能出。
+#[utoipa::path(
+    post,
+    path = "/api/flow/v1/stats",
+    tag = "监控",
+    summary = "引擎全状态聚合（大盘数据源）",
+    request_body(content = Value, description = "无请求体（可省略 body）"),
+    responses(
+        (status = 200, description = "统一信封 {code,msg,data}", body = ApiResp<Value>),
+    )
+)]
 pub async fn flow_stats() -> Result<Json<ApiResp<Value>>> {
     let db = current_flow_db_id();
 
@@ -187,7 +197,7 @@ pub async fn flow_stats() -> Result<Json<ApiResp<Value>>> {
 }
 
 /// 节点耗时/瓶颈/SLA 分析请求（A6，POST body）。
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct NodeTimingReq {
     /// 可选：只统计某流程定义。空 = 全部。
@@ -202,6 +212,16 @@ pub struct NodeTimingReq {
 ///
 /// `POST /flow/analytics/node-timing`（body: {definitionKey?, slaSecs?}）：按 node_bpmn_id 聚合
 /// count/avg/max/min 耗时（毫秒）+ 超 SLA 任务数，avg 降序（瓶颈在前）。全部只读，表未建降级空。
+#[utoipa::path(
+    post,
+    path = "/api/flow/v1/analytics/node-timing",
+    tag = "监控",
+    summary = "节点耗时/瓶颈/SLA 分析（A6，基于 hi_task）",
+    request_body(content = NodeTimingReq, description = "{definitionKey?, slaSecs?}"),
+    responses(
+        (status = 200, description = "统一信封 {code,msg,data}", body = ApiResp<Value>),
+    )
+)]
 pub async fn node_timing(Json(q): Json<NodeTimingReq>) -> Result<Json<ApiResp<Value>>> {
     let db = current_flow_db_id();
     let sla_ms = q.sla_secs.unwrap_or(86_400).max(0) * 1000;
@@ -324,7 +344,7 @@ fn _stats_err(msg: impl Into<String>) -> FlowError {
 // ═══════════════════════════════════════════════════════════
 
 /// 明细下钻查询参数。
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct StatsDetailReq {
     /// 维度：instanceState | definition | assignee | timelineDay | cc | comment | delegation | subprocess | multiInstance | timer。
@@ -340,6 +360,16 @@ pub struct StatsDetailReq {
 /// 明细下钻：按维度返回明细行列表。每行是一个对象（全字段），前端直接展开显示。
 ///
 /// 参数化（`$1` 绑定 key）防注入；维度白名单固定 SQL，key 只作数据值绑定。
+#[utoipa::path(
+    post,
+    path = "/api/flow/v1/stats/detail",
+    tag = "监控",
+    summary = "大盘明细下钻（按维度返回明细行）",
+    request_body(content = StatsDetailReq, description = "{dim, key?, limit?}"),
+    responses(
+        (status = 200, description = "统一信封 {code,msg,data}", body = ApiResp<Value>),
+    )
+)]
 pub async fn stats_detail(Json(q): Json<StatsDetailReq>) -> Result<Json<ApiResp<Value>>> {
     let db = current_flow_db_id();
     let limit = q.limit.unwrap_or(200).clamp(1, 1000);

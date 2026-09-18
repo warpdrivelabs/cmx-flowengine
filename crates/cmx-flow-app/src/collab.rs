@@ -368,6 +368,19 @@ pub struct CollabQuery {
 ///
 /// tenant 取自认证 scope（off 模式 EventSource 无 header → default），非 query，防越权。
 /// 远端副本的协同事件经 psubscribe 桥注入同一条 BUS——订阅侧零改动。
+/// 设计器协同 SSE（GET 例外：EventSource 限制）。
+#[utoipa::path(
+    get,
+    path = "/api/flow/v1/design/collab",
+    tag = "实时",
+    summary = "设计器协同 SSE（GET 例外：EventSource 限制）",
+    params(
+        ("defKey" = String, Query, description = "目标草稿定义 key（必填；缺省空串 = 不匹配任何真实草稿；tenant 由认证上下文定，防越权）"),
+    ),
+    responses(
+        (status = 200, content_type = "text/event-stream", description = "协同事件流（presence/op 广播）"),
+    )
+)]
 pub async fn collab_sse(
     Query(q): Query<CollabQuery>,
 ) -> Sse<impl Stream<Item = std::result::Result<Event, Infallible>>> {
@@ -394,7 +407,7 @@ pub async fn collab_sse(
 
 // ───────────────────────── presence POST 端点 ─────────────────────────
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct PresenceReq {
     def_key: String,
@@ -415,6 +428,16 @@ fn actor(req_user: &Option<String>) -> String {
 }
 
 /// `POST /flow/v1/design/presence/join` —— 加入草稿编辑会话 + 广播 roster。
+#[utoipa::path(
+    post,
+    path = "/api/flow/v1/design/presence/join",
+    tag = "实时",
+    summary = "协同加入（presence 感知）",
+    request_body(content = PresenceReq, description = "{defKey, user}"),
+    responses(
+        (status = 200, description = "统一信封 {code,msg,data}", body = ApiResp<Value>),
+    )
+)]
 pub async fn presence_join(Json(req): Json<PresenceReq>) -> Result<Json<ApiResp<Value>>> {
     let tenant = current_tenant();
     let user = actor(&req.user);
@@ -438,6 +461,16 @@ pub async fn presence_join(Json(req): Json<PresenceReq>) -> Result<Json<ApiResp<
 }
 
 /// `POST /flow/v1/design/presence/heartbeat` —— 刷新存活 + 选中；roster 变化（选中变/sweep 掉人）则广播。
+#[utoipa::path(
+    post,
+    path = "/api/flow/v1/design/presence/heartbeat",
+    tag = "实时",
+    summary = "协同心跳续期",
+    request_body(content = PresenceReq, description = "{defKey, user}"),
+    responses(
+        (status = 200, description = "统一信封 {code,msg,data}", body = ApiResp<Value>),
+    )
+)]
 pub async fn presence_heartbeat(Json(req): Json<PresenceReq>) -> Result<Json<ApiResp<Value>>> {
     let tenant = current_tenant();
     let mut changed;
@@ -498,6 +531,16 @@ pub async fn presence_heartbeat(Json(req): Json<PresenceReq>) -> Result<Json<Api
 }
 
 /// `POST /flow/v1/design/presence/select` —— 更新选中并广播（远端画布高亮）。
+#[utoipa::path(
+    post,
+    path = "/api/flow/v1/design/presence/select",
+    tag = "实时",
+    summary = "协同选中上报（他人视角高亮）",
+    request_body(content = PresenceReq, description = "{defKey, user, nodeIds?}"),
+    responses(
+        (status = 200, description = "统一信封 {code,msg,data}", body = ApiResp<Value>),
+    )
+)]
 pub async fn presence_select(Json(req): Json<PresenceReq>) -> Result<Json<ApiResp<Value>>> {
     let tenant = current_tenant();
     if cache().is_some() {
@@ -524,6 +567,16 @@ pub async fn presence_select(Json(req): Json<PresenceReq>) -> Result<Json<ApiRes
 }
 
 /// `POST /flow/v1/design/presence/leave` —— 离开会话并广播。
+#[utoipa::path(
+    post,
+    path = "/api/flow/v1/design/presence/leave",
+    tag = "实时",
+    summary = "协同离开",
+    request_body(content = PresenceReq, description = "{defKey, user}"),
+    responses(
+        (status = 200, description = "统一信封 {code,msg,data}", body = ApiResp<Value>),
+    )
+)]
 pub async fn presence_leave(Json(req): Json<PresenceReq>) -> Result<Json<ApiResp<Value>>> {
     let tenant = current_tenant();
     if cache().is_some() {
@@ -543,7 +596,7 @@ pub async fn presence_leave(Json(req): Json<PresenceReq>) -> Result<Json<ApiResp
 
 // ───────────────────────── op 中继端点（M2 对象级合并） ─────────────────────────
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct OpReq {
     def_key: String,
@@ -564,6 +617,16 @@ pub struct OpReq {
 ///
 /// 服务端盖 per-(tenant,defKey) 单调 seq 后广播（kind=`op`）；同 defKey 的其它编辑者据 seq 做
 /// 对象级 LWW 合并（只应用更新的 seq）。origin sessionId 随事件下发，发起端据此忽略自己的回声。
+#[utoipa::path(
+    post,
+    path = "/api/flow/v1/design/op",
+    tag = "实时",
+    summary = "协同操作广播（op 序列化传播）",
+    request_body(content = OpReq, description = "{defKey, user, op…}"),
+    responses(
+        (status = 200, description = "统一信封 {code,msg,data}", body = ApiResp<Value>),
+    )
+)]
 pub async fn presence_op(Json(req): Json<OpReq>) -> Result<Json<ApiResp<Value>>> {
     let tenant = current_tenant();
     let seq = next_seq(&tenant, &req.def_key).await;

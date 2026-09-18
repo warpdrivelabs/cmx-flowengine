@@ -18,7 +18,7 @@ use cmx_flow_model::{Variables, builtin_catalog, eval_condition, validate_syntax
 use crate::resp::{ApiResp, Result};
 
 /// 求值请求：一条条件表达式 + 变量环境（JSON 对象，缺省空）。
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, utoipa::ToSchema)]
 pub struct EvalReq {
     /// 条件表达式源文本（可含或不含 `${...}`）。
     pub expr: String,
@@ -31,6 +31,16 @@ pub struct EvalReq {
 ///
 /// 语法错 → 业务错误（HTTP 200 + code=1，前端弹校验提示）；求值错（类型不符/除零）同理。
 /// 设计器「试算」：填一组样例变量，即时看这条边走不走。
+#[utoipa::path(
+    post,
+    path = "/api/flow/v1/conditions/eval",
+    tag = "条件",
+    summary = "条件表达式试算（纯函数）",
+    request_body(content = EvalReq, description = "{expr, variables?}"),
+    responses(
+        (status = 200, description = "统一信封 {code,msg,data}", body = ApiResp<Value>),
+    )
+)]
 pub async fn eval(Json(req): Json<EvalReq>) -> Result<Json<ApiResp<Value>>> {
     let vars = Variables::from_json(req.variables.clone());
     match eval_condition(&req.expr, &vars) {
@@ -44,7 +54,7 @@ pub async fn eval(Json(req): Json<EvalReq>) -> Result<Json<ApiResp<Value>>> {
 }
 
 /// 语法校验请求：只需表达式本身。
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, utoipa::ToSchema)]
 pub struct ValidateReq {
     /// 待校验的条件表达式源文本。
     pub expr: String,
@@ -54,6 +64,16 @@ pub struct ValidateReq {
 ///
 /// 与 eval 不同：这里语法非法**也回 200 + 结构化 `{valid:false,error}`**（而非业务错误），
 /// 便于设计器把校验结果就地渲染在条件行旁，无需 catch。空表达式 = 合法（无条件边）。
+#[utoipa::path(
+    post,
+    path = "/api/flow/v1/conditions/validate",
+    tag = "条件",
+    summary = "条件表达式语法校验（纯函数）",
+    request_body(content = ValidateReq, description = "{expr}"),
+    responses(
+        (status = 200, description = "统一信封 {code,msg,data}", body = ApiResp<Value>),
+    )
+)]
 pub async fn validate(Json(req): Json<ValidateReq>) -> Result<Json<ApiResp<Value>>> {
     match validate_syntax(&req.expr) {
         Ok(()) => Ok(Json(ApiResp::ok(json!({ "valid": true })))),
@@ -67,6 +87,16 @@ pub async fn validate(Json(req): Json<ValidateReq>) -> Result<Json<ApiResp<Value
 /// 内置函数目录（POST /conditions/functions）：返回 `[{name,category,arity,desc}]`。
 ///
 /// 前端「函数列」下拉直接消费本表——契约驱动，勿在前端另维护清单。`arity=null` 表示可变参数。
+#[utoipa::path(
+    post,
+    path = "/api/flow/v1/conditions/functions",
+    tag = "条件",
+    summary = "内置函数目录（契约驱动前端下拉）",
+    request_body(content = Value, description = "无请求体（可省略 body）"),
+    responses(
+        (status = 200, description = "统一信封 {code,msg,data}", body = ApiResp<Value>),
+    )
+)]
 pub async fn functions() -> Result<Json<ApiResp<Value>>> {
     let items: Vec<Value> = builtin_catalog()
         .iter()

@@ -21,6 +21,7 @@
 use axum::Json;
 use jsonwebtoken::{Algorithm, DecodingKey, EncodingKey, Header, Validation, decode, encode};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 use crate::resp::{ApiResp, FlowError, Result};
 use crate::tenant::{TenantCtx, current_roles, current_tenant, current_user};
@@ -137,6 +138,16 @@ fn take_ticket_jwt(secret: &str, jwt: &str) -> Option<TenantCtx> {
 ///
 /// 返回 `{ ticket, ttlMs }`。客户端应立刻用它拼进 SSE URL。off 模式下返回占位票据
 /// （中间件不消费），使前端无需探测鉴权模式——统一走「先铸票再连 SSE」一条路径。
+#[utoipa::path(
+    post,
+    path = "/api/flow/v1/sse/ticket",
+    tag = "实时",
+    summary = "SSE 一次性票据（EventSource 无法带 header 的解法）",
+    request_body(content = Value, description = "无请求体（可省略 body）"),
+    responses(
+        (status = 200, description = "统一信封 {code,msg,data}", body = ApiResp<Value>),
+    )
+)]
 pub async fn issue_ticket() -> Result<Json<ApiResp<serde_json::Value>>> {
     let ticket = match ticket_key() {
         TicketKey::Off => OFF_TICKET.to_string(),

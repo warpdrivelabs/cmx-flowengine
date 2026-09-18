@@ -27,7 +27,7 @@ pub static BUSINESS_ERRORS: std::sync::atomic::AtomicU64 = std::sync::atomic::At
 
 /// 实例分页查询参数（技术债 016：GET /instances 全表 100 条无过滤——新增合规端点
 /// POST + body 分页；存量端点不动）。复用 biz_link 的 paged 查询（含 005 system 过滤）。
-#[derive(Deserialize)]
+#[derive(Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct InstancesQuery {
     /// 按流程定义 key 过滤。
@@ -49,6 +49,16 @@ pub struct InstancesQuery {
 }
 
 /// POST /instances/query —— 实例清单分页查询（016）。
+#[utoipa::path(
+    post,
+    path = "/api/flow/v1/instances/query",
+    tag = "实例",
+    summary = "实例清单分页查询（过滤/分页；服务端身份口径）",
+    request_body(content = InstancesQuery, description = "{definitionKey?, state?, initiator?, keyword?, page?, pageSize?}"),
+    responses(
+        (status = 200, description = "统一信封 {code,msg,data}", body = ApiResp<Value>),
+    )
+)]
 pub async fn query_instances(Json(req): Json<InstancesQuery>) -> Result<Json<ApiResp<Value>>> {
     let rt = flow().await?;
     // X2-3（S-04）：initiator 是可选请求参数——走 effective_query_user（服务端身份优先；
@@ -81,7 +91,7 @@ pub async fn query_instances(Json(req): Json<InstancesQuery>) -> Result<Json<Api
     }))))
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct JobsQuery {
     #[serde(default)]
@@ -93,6 +103,16 @@ pub struct JobsQuery {
 }
 
 /// POST /jobs/query —— 定时器作业清单（012：多副本部署前 jobs 可见性）。
+#[utoipa::path(
+    post,
+    path = "/api/flow/v1/jobs/query",
+    tag = "运维",
+    summary = "定时器作业清单（跨实例，含租约占用方）",
+    request_body(content = JobsQuery, description = "{instanceId?, definitionKey?, state?…, page?, pageSize?}"),
+    responses(
+        (status = 200, description = "统一信封 {code,msg,data}", body = ApiResp<Value>),
+    )
+)]
 pub async fn query_jobs(Json(req): Json<JobsQuery>) -> Result<Json<ApiResp<Value>>> {
     let page = req.page.unwrap_or(1).max(1);
     let size = req.page_size.unwrap_or(50).clamp(1, 200);
@@ -180,7 +200,7 @@ pub async fn query_jobs(Json(req): Json<JobsQuery>) -> Result<Json<ApiResp<Value
     }))))
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct IncidentsQuery {
     /// OPEN / RESOLVED；空 = 全部。
@@ -195,6 +215,16 @@ pub struct IncidentsQuery {
 }
 
 /// POST /incidents/query —— 跨实例故障清单（011）。
+#[utoipa::path(
+    post,
+    path = "/api/flow/v1/incidents/query",
+    tag = "运维",
+    summary = "跨实例故障清单（OPEN/RESOLVED 过滤）",
+    request_body(content = IncidentsQuery, description = "{state?, instanceId?…, page?, pageSize?}"),
+    responses(
+        (status = 200, description = "统一信封 {code,msg,data}", body = ApiResp<Value>),
+    )
+)]
 pub async fn query_incidents(Json(req): Json<IncidentsQuery>) -> Result<Json<ApiResp<Value>>> {
     let rt = flow().await?;
     let _ = rt;
@@ -291,6 +321,16 @@ pub async fn query_incidents(Json(req): Json<IncidentsQuery>) -> Result<Json<Api
 /// （Prometheus 抓取不能 500；连续 0 值本身即异常信号）。
 /// /metrics 端点包装（X3-13/O-12）：响应头带 Prometheus 文本格式版本参数
 ///（主流抓取器兼容裸 text/plain，此为规范对齐）。
+/// Prometheus text 指标端点（GET 例外：Prometheus 惯例抓取）。
+#[utoipa::path(
+    get,
+    path = "/api/flow/v1/metrics",
+    tag = "运维",
+    summary = "Prometheus text 指标（GET 例外：Prometheus 惯例）",
+    responses(
+        (status = 200, content_type = "text/plain; version=0.0.4", description = "Prometheus text 指标（投递成功率/incident/死信/运行实例/emit 计数）"),
+    )
+)]
 pub async fn metrics_endpoint() -> axum::response::Response {
     let body = prometheus_metrics().await;
     axum::response::IntoResponse::into_response((

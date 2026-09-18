@@ -21,7 +21,7 @@ use crate::engine::flow;
 use crate::resp::{ApiResp, FlowError, Result};
 
 /// 注册/更新决策表请求：`table` 为决策表 JSON（inputs/outputs/hitPolicy/rules，见 cmx-flow-model）。
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct DecisionRegisterReq {
     /// 决策表定义（DecisionTable JSON）。
@@ -32,6 +32,16 @@ pub struct DecisionRegisterReq {
 }
 
 /// POST /decisions/register —— 注册/更新一张决策表（先落库，再热注册到运行引擎）。
+#[utoipa::path(
+    post,
+    path = "/api/flow/v1/decisions/register",
+    tag = "决策",
+    summary = "注册/更新决策表（落库 + 热注册引擎）",
+    request_body(content = DecisionRegisterReq, description = "{table, updatedBy?}"),
+    responses(
+        (status = 200, description = "统一信封 {code,msg,data}", body = ApiResp<Value>),
+    )
+)]
 pub async fn register_decision(Json(req): Json<DecisionRegisterReq>) -> Result<Json<ApiResp<Value>>> {
     let table = decision_from_json(&req.table).map_err(|e| crate::resp::biz_err(e.to_string()))?;
     let errs = table.validate();
@@ -57,6 +67,16 @@ pub async fn register_decision(Json(req): Json<DecisionRegisterReq>) -> Result<J
 }
 
 /// POST /decisions/list —— 列出已落库决策表元数据。
+#[utoipa::path(
+    post,
+    path = "/api/flow/v1/decisions/list",
+    tag = "决策",
+    summary = "已落库决策表元数据列表",
+    request_body(content = Value, description = "无请求体（可省略 body）"),
+    responses(
+        (status = 200, description = "统一信封 {code,msg,data}", body = ApiResp<Value>),
+    )
+)]
 pub async fn list_decisions() -> Result<Json<ApiResp<Value>>> {
     let rt = flow().await?;
     let metas = rt
@@ -83,13 +103,23 @@ pub async fn list_decisions() -> Result<Json<ApiResp<Value>>> {
 }
 
 /// 决策表 key 定位请求（detail / delete 共用）。
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, utoipa::ToSchema)]
 pub struct DecisionKeyReq {
     /// 决策表 key。
     key: String,
 }
 
 /// POST /decisions/delete —— 删除一张决策表（删库 + 注销内存注册）。
+#[utoipa::path(
+    post,
+    path = "/api/flow/v1/decisions/delete",
+    tag = "决策",
+    summary = "删除决策表（删库 + 注销内存注册）",
+    request_body(content = DecisionKeyReq, description = "{key}"),
+    responses(
+        (status = 200, description = "统一信封 {code,msg,data}", body = ApiResp<Value>),
+    )
+)]
 pub async fn delete_decision(Json(req): Json<DecisionKeyReq>) -> Result<Json<ApiResp<Value>>> {
     let rt = flow().await?;
     rt.decision_store
@@ -103,6 +133,16 @@ pub async fn delete_decision(Json(req): Json<DecisionKeyReq>) -> Result<Json<Api
 }
 
 /// POST /decisions/detail —— 取单张决策表全表（含 inputs/outputs/hitPolicy/rules），供可视化查看器渲染网格。
+#[utoipa::path(
+    post,
+    path = "/api/flow/v1/decisions/detail",
+    tag = "决策",
+    summary = "取单张决策表全表（查看器渲染网格）",
+    request_body(content = DecisionKeyReq, description = "{key}"),
+    responses(
+        (status = 200, description = "统一信封 {code,msg,data}", body = ApiResp<Value>),
+    )
+)]
 pub async fn get_decision(Json(req): Json<DecisionKeyReq>) -> Result<Json<ApiResp<Value>>> {
     let rt = flow().await?;
     let table = rt
@@ -118,7 +158,7 @@ pub async fn get_decision(Json(req): Json<DecisionKeyReq>) -> Result<Json<ApiRes
 }
 
 /// 决策试算请求。
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct EvaluateDecisionReq {
     /// 内联决策表 JSON（设计器调试用，不注册不落库）。
@@ -131,6 +171,16 @@ pub struct EvaluateDecisionReq {
 /// POST /decisions/evaluate —— 试算：{table, variables} → {matchedRules, outputs}。
 ///
 /// table 为内联决策表 JSON（设计器调试），variables 为样例变量。纯函数，不注册、不落库。
+#[utoipa::path(
+    post,
+    path = "/api/flow/v1/decisions/evaluate",
+    tag = "决策",
+    summary = "试算：决策表 + 变量 → 命中规则 + 输出",
+    request_body(content = EvaluateDecisionReq, description = "{table, variables?}"),
+    responses(
+        (status = 200, description = "统一信封 {code,msg,data}", body = ApiResp<Value>),
+    )
+)]
 pub async fn evaluate_decision(Json(req): Json<EvaluateDecisionReq>) -> Result<Json<ApiResp<Value>>> {
     let table = decision_from_json(&req.table).map_err(|e| crate::resp::biz_err(e.to_string()))?;
     let vars = Variables::from_json(req.variables.clone());

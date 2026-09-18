@@ -590,7 +590,7 @@ fn ensure_approval_access(action: &str) -> Result<()> {
     crate::handlers::ensure_ops_access_pub(action)
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ApprovalDefQuery {
     def_key: String,
@@ -601,6 +601,16 @@ pub struct ApprovalDefQuery {
 }
 
 /// POST /approval-defs/orgs —— 组织扁平行列表（前端 cmx-web-treeview 组树）。
+#[utoipa::path(
+    post,
+    path = "/api/flow/v1/approval-defs/orgs",
+    tag = "审批定义",
+    summary = "组织扁平行列表（组树用）",
+    request_body(content = Value, description = "无请求体（可省略 body）"),
+    responses(
+        (status = 200, description = "统一信封 {code,msg,data}", body = ApiResp<Value>),
+    )
+)]
 pub async fn list_approval_orgs() -> Result<Json<ApiResp<Value>>> {
     ensure_approval_access("查询组织树")?;
     let tbl = PgOrgGraph::org_table();
@@ -630,7 +640,7 @@ pub async fn list_approval_orgs() -> Result<Json<ApiResp<Value>>> {
     Ok(Json(ApiResp::ok(json!({ "orgs": items }))))
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ApprovalFlowsQuery {
     #[serde(default)]
@@ -701,6 +711,16 @@ fn extract_user_tasks(xml: &str) -> Vec<(String, Option<String>)> {
 /// keyword=key/name 模糊、groupId/ungrouped 分组过滤、page/pageSize **后端分页**（前端只做
 /// 页码接线，不做本地切片）。每行附：审批节点 userTask（已装载流程走运行态 IR，否则从草稿
 /// XML 轻量提取）+ 审批配置徽标（任一组织有定义即 true，版本表 EXISTS 与装载无关）。
+#[utoipa::path(
+    post,
+    path = "/api/flow/v1/approval-defs/flows",
+    tag = "审批定义",
+    summary = "已发布流程列表（关键字过滤 + 任一组织配置徽标）",
+    request_body(content = ApprovalFlowsQuery, description = "{keyword?}"),
+    responses(
+        (status = 200, description = "统一信封 {code,msg,data}", body = ApiResp<Value>),
+    )
+)]
 pub async fn list_approval_flows(
     Json(q): Json<ApprovalFlowsQuery>,
 ) -> Result<Json<ApiResp<Value>>> {
@@ -882,6 +902,16 @@ pub async fn list_approval_flows(
 }
 
 /// POST /approval-defs/detail —— 取（defKey, orgId）激活（或指定历史）版本内容；无则空文档。
+#[utoipa::path(
+    post,
+    path = "/api/flow/v1/approval-defs/detail",
+    tag = "审批定义",
+    summary = "取 (defKey, orgId) 激活（或指定历史）版本内容",
+    request_body(content = ApprovalDefQuery, description = "{defKey, orgId, version?}"),
+    responses(
+        (status = 200, description = "统一信封 {code,msg,data}", body = ApiResp<Value>),
+    )
+)]
 pub async fn approval_detail(Json(q): Json<ApprovalDefQuery>) -> Result<Json<ApiResp<Value>>> {
     ensure_approval_access("查询审批定义")?;
     let rt = flow().await?;
@@ -975,6 +1005,16 @@ async fn node_names_of(rt: &crate::engine::FlowRuntime, def_key: &str) -> Value 
 
 /// POST /approval-defs/coverage —— 继承解析预览：每节点最终生效配置来自哪个组织
 /// （工作台高亮 + 保存 diff + 悬空对账复用）。
+#[utoipa::path(
+    post,
+    path = "/api/flow/v1/approval-defs/coverage",
+    tag = "审批定义",
+    summary = "继承解析预览：每节点生效配置来自哪个组织",
+    request_body(content = ApprovalDefQuery, description = "{defKey, orgId}"),
+    responses(
+        (status = 200, description = "统一信封 {code,msg,data}", body = ApiResp<Value>),
+    )
+)]
 pub async fn approval_coverage(Json(q): Json<ApprovalDefQuery>) -> Result<Json<ApiResp<Value>>> {
     ensure_approval_access("审批定义覆盖预览")?;
     let rt = flow().await?;
@@ -1005,7 +1045,7 @@ pub async fn approval_coverage(Json(q): Json<ApprovalDefQuery>) -> Result<Json<A
     }))))
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct StartableQuery {
     #[serde(default)]
@@ -1017,6 +1057,16 @@ pub struct StartableQuery {
 /// POST /approval-defs/startable —— 双口径：传 orgId → 每节点 ok/missing（发起前预览）；
 /// 不传 → 该流程是否已被任一组织配置（EXISTS，供流程列表「未被任何组织配置」徽标——
 /// 列表页无组织上下文，不用默认组织口径防误报）。
+#[utoipa::path(
+    post,
+    path = "/api/flow/v1/approval-defs/startable",
+    tag = "审批定义",
+    summary = "发起预览（双口径：orgId→逐节点 / 缺省→任一组织 EXISTS）",
+    request_body(content = StartableQuery, description = "{defKey, orgId?}"),
+    responses(
+        (status = 200, description = "统一信封 {code,msg,data}", body = ApiResp<Value>),
+    )
+)]
 pub async fn approval_startable(Json(q): Json<StartableQuery>) -> Result<Json<ApiResp<Value>>> {
     ensure_approval_access("发起预览")?;
     let org = q.org_id.as_deref().map(str::trim).filter(|s| !s.is_empty());
@@ -1053,18 +1103,30 @@ pub async fn approval_startable(Json(q): Json<StartableQuery>) -> Result<Json<Ap
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ApprovalSaveReq {
     def_key: String,
     org_id: String,
     /// 内容文档：{ nodes: { [bpmnId]: NodeApproval } }（serde camelCase 契约见 model::approval）。
+    /// 内核 ApprovalDefContent 不入 schema 树（红线：cmx-flow-model 不加 utoipa 依赖），按通用对象展示。
+    #[schema(value_type = Object)]
     content: ApprovalDefContent,
     #[serde(default)]
     note: Option<String>,
 }
 
 /// POST /approval-defs/save —— 保存（整体新版本 + 激活）。确认弹框 diff 由前端复用 coverage。
+#[utoipa::path(
+    post,
+    path = "/api/flow/v1/approval-defs/save",
+    tag = "审批定义",
+    summary = "保存（整体新版本+激活；服务端身份审计）",
+    request_body(content = ApprovalSaveReq, description = "{defKey, orgId, content:{nodes}, note?}"),
+    responses(
+        (status = 200, description = "统一信封 {code,msg,data}", body = ApiResp<Value>),
+    )
+)]
 pub async fn approval_save(Json(req): Json<ApprovalSaveReq>) -> Result<Json<ApiResp<Value>>> {
     ensure_approval_access("保存审批定义")?;
     let rt = flow().await?;
@@ -1078,7 +1140,7 @@ pub async fn approval_save(Json(req): Json<ApprovalSaveReq>) -> Result<Json<ApiR
     }))))
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ApprovalActivateReq {
     def_key: String,
@@ -1087,6 +1149,16 @@ pub struct ApprovalActivateReq {
 }
 
 /// POST /approval-defs/versions/activate —— 激活历史版本（回滚）。
+#[utoipa::path(
+    post,
+    path = "/api/flow/v1/approval-defs/versions/activate",
+    tag = "审批定义",
+    summary = "激活历史版本（回滚）",
+    request_body(content = ApprovalActivateReq, description = "{defKey, orgId, version}"),
+    responses(
+        (status = 200, description = "统一信封 {code,msg,data}", body = ApiResp<Value>),
+    )
+)]
 pub async fn approval_activate_version(
     Json(req): Json<ApprovalActivateReq>,
 ) -> Result<Json<ApiResp<Value>>> {
@@ -1098,6 +1170,16 @@ pub async fn approval_activate_version(
 }
 
 /// POST /approval-defs/versions/list —— 修改记录（版本列表即审计视图）。
+#[utoipa::path(
+    post,
+    path = "/api/flow/v1/approval-defs/versions/list",
+    tag = "审批定义",
+    summary = "修改记录（版本列表即审计视图）",
+    request_body(content = ApprovalDefQuery, description = "{defKey, orgId}"),
+    responses(
+        (status = 200, description = "统一信封 {code,msg,data}", body = ApiResp<Value>),
+    )
+)]
 pub async fn approval_versions_list(Json(q): Json<ApprovalDefQuery>) -> Result<Json<ApiResp<Value>>> {
     ensure_approval_access("查询修改记录")?;
     let versions = versions_list(&q.def_key, &q.org_id).await?;
@@ -1107,6 +1189,16 @@ pub async fn approval_versions_list(Json(q): Json<ApprovalDefQuery>) -> Result<J
 }
 
 /// POST /approval-defs/delete —— 删除该组织对该流程的审批定义（含全部版本）。
+#[utoipa::path(
+    post,
+    path = "/api/flow/v1/approval-defs/delete",
+    tag = "审批定义",
+    summary = "删除该组织对该流程的审批定义",
+    request_body(content = ApprovalDefQuery, description = "{defKey, orgId}"),
+    responses(
+        (status = 200, description = "统一信封 {code,msg,data}", body = ApiResp<Value>),
+    )
+)]
 pub async fn approval_delete(Json(q): Json<ApprovalDefQuery>) -> Result<Json<ApiResp<Value>>> {
     ensure_approval_access("删除审批定义")?;
     delete_def(&q.def_key, &q.org_id).await?;
@@ -1114,6 +1206,16 @@ pub async fn approval_delete(Json(q): Json<ApprovalDefQuery>) -> Result<Json<Api
 }
 
 /// POST /approval-defs/dangling —— 悬空对账（组织树中已不存在的组织仍持有配置）。
+#[utoipa::path(
+    post,
+    path = "/api/flow/v1/approval-defs/dangling",
+    tag = "审批定义",
+    summary = "悬空对账（组织树已删除但配置残留）",
+    request_body(content = Value, description = "无请求体（可省略 body）"),
+    responses(
+        (status = 200, description = "统一信封 {code,msg,data}", body = ApiResp<Value>),
+    )
+)]
 pub async fn approval_dangling() -> Result<Json<ApiResp<Value>>> {
     ensure_approval_access("悬空对账")?;
     let rt = flow().await?;

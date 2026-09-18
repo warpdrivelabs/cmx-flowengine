@@ -103,7 +103,7 @@ fn resolve_incoming_secret(incoming: Option<&str>) -> Option<String> {
 
 // ———————— DTO ———————
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct SubQueryReq {
     #[serde(default)]
@@ -122,7 +122,7 @@ fn default_page_size() -> i64 {
     20
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct SaveSubReq {
     /// None = 新建（服务端 Pk52 铸号）。
@@ -149,19 +149,19 @@ fn default_channel() -> String {
 }
 
 /// 数字 id 定位请求（订阅者 detail/delete/test、分组 delete 共用）。
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, utoipa::ToSchema)]
 pub struct IdReq {
     /// 行 id。
     id: i64,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, utoipa::ToSchema)]
 pub struct SetActiveReq {
     id: i64,
     active: bool,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct DlvQueryReq {
     #[serde(default)]
@@ -180,7 +180,7 @@ pub struct DlvQueryReq {
     page_size: i64,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct StatsReq {
     /// 统计窗口（小时；默认 24，1..=720）。
@@ -194,7 +194,7 @@ fn default_stats_hours() -> i64 {
     24
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct RetryDlvReq {
     #[serde(default)]
@@ -206,13 +206,13 @@ pub struct RetryDlvReq {
     state: Option<String>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, utoipa::ToSchema)]
 pub struct SkipDlvReq {
     #[serde(default)]
     ids: Vec<i64>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct PurgeDlvReq {
     #[serde(default = "default_before_days")]
@@ -225,7 +225,7 @@ fn default_before_days() -> i64 {
     7
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct GroupSaveReq {
     #[serde(default)]
@@ -243,7 +243,7 @@ fn default_true() -> bool {
     true
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct DefQueryReq {
     #[serde(default)]
@@ -262,7 +262,7 @@ pub struct DefQueryReq {
     page_size: i64,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct SetGroupReq {
     /// 批量设置的目标定义 key（非空）。
@@ -369,6 +369,16 @@ fn validate_rules(
 // ———————— 订阅者端点 ———————
 
 /// POST /event-subscribers/query：分页列表（secret 掩码 + 健康度投影）。
+#[utoipa::path(
+    post,
+    path = "/api/flow/v1/event-subscribers/query",
+    tag = "事件订阅",
+    summary = "订阅者分页列表（secret 掩码 + 健康度投影）",
+    request_body(content = SubQueryReq, description = "{page?, pageSize?, name?, channel?, active?…}"),
+    responses(
+        (status = 200, description = "统一信封 {code,msg,data}", body = ApiResp<Value>),
+    )
+)]
 pub async fn query_subscribers(
     Json(req): Json<SubQueryReq>,
 ) -> Result<Json<ApiResp<Value>>> {
@@ -391,6 +401,16 @@ pub async fn query_subscribers(
 }
 
 /// GET /event-subscribers/detail?id=：详情（secret 掩码）。
+#[utoipa::path(
+    post,
+    path = "/api/flow/v1/event-subscribers/detail",
+    tag = "事件订阅",
+    summary = "订阅者详情（secret 掩码）",
+    request_body(content = IdReq, description = "{id}"),
+    responses(
+        (status = 200, description = "统一信封 {code,msg,data}", body = ApiResp<Value>),
+    )
+)]
 pub async fn get_subscriber_detail(
     Json(req): Json<IdReq>,
 ) -> Result<Json<ApiResp<Value>>> {
@@ -425,6 +445,16 @@ fn sub_detail_json(sub: &event_store::SubscriberRow) -> Value {
 ///
 /// 单行 upsert：rules 内嵌 JSONB，整集覆盖——并发保存 last-write-wins（无部分更新语义，
 /// 前端编辑弹框整集提交）。名称唯一性 DB uk 兜底（预检给友好错误）。
+#[utoipa::path(
+    post,
+    path = "/api/flow/v1/event-subscribers/save",
+    tag = "事件订阅",
+    summary = "新建/更新订阅者（rules 整体校验；掩码回传=沿用旧值）",
+    request_body(content = SaveSubReq, description = "{id?, name, description?, channel, channelConfig, rules, retryMax?, active?…}"),
+    responses(
+        (status = 200, description = "统一信封 {code,msg,data}", body = ApiResp<Value>),
+    )
+)]
 pub async fn save_subscriber(Json(req): Json<SaveSubReq>) -> Result<Json<ApiResp<Value>>> {
     ensure_auth_gate()?;
     let _ = crate::engine::flow().await?;
@@ -526,6 +556,16 @@ pub async fn save_subscriber(Json(req): Json<SaveSubReq>) -> Result<Json<ApiResp
 
 /// POST /event-subscribers/delete：物理删，仅停用态且无待投/投递中/死信行可删
 /// （流水凭 subscriber_name 快照保审计）。
+#[utoipa::path(
+    post,
+    path = "/api/flow/v1/event-subscribers/delete",
+    tag = "事件订阅",
+    summary = "删除订阅者（仅停用态且无待投/死信行可删）",
+    request_body(content = IdReq, description = "{id}"),
+    responses(
+        (status = 200, description = "统一信封 {code,msg,data}", body = ApiResp<Value>),
+    )
+)]
 pub async fn delete_subscriber(Json(req): Json<IdReq>) -> Result<Json<ApiResp<Value>>> {
     ensure_auth_gate()?;
     let _ = crate::engine::flow().await?;
@@ -538,6 +578,16 @@ pub async fn delete_subscriber(Json(req): Json<IdReq>) -> Result<Json<ApiResp<Va
 
 /// POST /event-subscribers/set-active：启停（停用即不再生成新投递行）。
 /// 响应携带 `pendingCount`（待投存量）——页面停用确认框据此提示「存量行仍会投完」。
+#[utoipa::path(
+    post,
+    path = "/api/flow/v1/event-subscribers/set-active",
+    tag = "事件订阅",
+    summary = "启停订阅者（停用即不再生成投递行）",
+    request_body(content = SetActiveReq, description = "{id, active}"),
+    responses(
+        (status = 200, description = "统一信封 {code,msg,data}", body = ApiResp<Value>),
+    )
+)]
 pub async fn set_subscriber_active(Json(req): Json<SetActiveReq>) -> Result<Json<ApiResp<Value>>> {
     ensure_auth_gate()?;
     let _ = crate::engine::flow().await?;
@@ -556,6 +606,16 @@ pub async fn set_subscriber_active(Json(req): Json<SetActiveReq>) -> Result<Json
 
 /// GET /event-subscribers/channels：注册表当前可用通道 + channel_config schema
 /// （页面下拉数据源；未启用 feature 的通道天然不出现）。
+#[utoipa::path(
+    post,
+    path = "/api/flow/v1/event-subscribers/channels",
+    tag = "事件订阅",
+    summary = "可用通道及 channel_config schema",
+    request_body(content = Value, description = "无请求体（可省略 body）"),
+    responses(
+        (status = 200, description = "统一信封 {code,msg,data}", body = ApiResp<Value>),
+    )
+)]
 pub async fn list_channels() -> Result<Json<ApiResp<Value>>> {
     let reg = global_registry();
     let channels: Vec<Value> = reg
@@ -574,7 +634,7 @@ pub async fn list_channels() -> Result<Json<ApiResp<Value>>> {
 
 // ———————— 规则预演（编辑弹框「预览命中定义」） ———————
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct PreviewReq {
     /// 待预演的规则集（未保存草稿；同 save 校验口径，但 groupIds 不做存在性硬拒——
@@ -586,7 +646,7 @@ pub struct PreviewReq {
     sample: Option<PreviewSample>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct PreviewSample {
     definition_key: String,
@@ -599,6 +659,16 @@ const PREVIEW_SAMPLE_CAP: usize = 50;
 
 /// POST /event-subscribers/rules/preview：规则集 → 命中定义清单（后端权威、按定义表
 /// 实数据演算；死组标注）+ 样例事件命中判定。与 emit/rebuild 共用同一 matcher。
+#[utoipa::path(
+    post,
+    path = "/api/flow/v1/event-subscribers/rules/preview",
+    tag = "事件订阅",
+    summary = "规则预演：规则集 → 命中定义清单 + 样例事件命中",
+    request_body(content = PreviewReq, description = "{rules, sampleEvents?…}"),
+    responses(
+        (status = 200, description = "统一信封 {code,msg,data}", body = ApiResp<Value>),
+    )
+)]
 pub async fn preview_rules(Json(req): Json<PreviewReq>) -> Result<Json<ApiResp<Value>>> {
     let _ = crate::engine::flow().await?;
     let db_id = db();
@@ -714,6 +784,16 @@ fn test_rate_limit(tenant: &str, sub_id: i64) -> Result<()> {
 ///
 /// 审计行 state 恒 DONE（失败也 DONE + last_error/http_status 留痕）：DEAD 是死信工作态，
 /// 测试失败行进 DEAD 会污染死信队列。
+#[utoipa::path(
+    post,
+    path = "/api/flow/v1/event-subscribers/test",
+    tag = "事件订阅",
+    summary = "测试投递（验证连通与签名；1 分钟 3 次限流）",
+    request_body(content = IdReq, description = "{id}"),
+    responses(
+        (status = 200, description = "统一信封 {code,msg,data}", body = ApiResp<Value>),
+    )
+)]
 pub async fn test_subscriber(Json(req): Json<IdReq>) -> Result<Json<ApiResp<Value>>> {
     ensure_auth_gate()?;
     let _ = crate::engine::flow().await?;
@@ -786,7 +866,7 @@ pub async fn test_subscriber(Json(req): Json<IdReq>) -> Result<Json<ApiResp<Valu
 // ———————— 补发 rebuild ———————
 
 /// 补发请求：按订阅者把时间窗内终态实例的「完成/终止」事件重放进投递管线。
-#[derive(Deserialize)]
+#[derive(Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct RebuildReq {
     /// 订阅者 name。
@@ -805,6 +885,16 @@ pub struct RebuildReq {
 /// emit 同一 matcher**，把 `instance.completed` / `instance.terminated` 事件以 PENDING
 /// 投递行重放进既有管线（确定性 event_id `rb-` 前缀——重复 rebuild 幂等，uk 吞已存在行）。
 /// 任务级事件（task.*）历史数据不全，不在补发范围。三段计数：scanned/matched/inserted。
+#[utoipa::path(
+    post,
+    path = "/api/flow/v1/event-subscribers/rebuild",
+    tag = "事件订阅",
+    summary = "缺行补发：终态实例事件按规则重放进投递管线（幂等）",
+    request_body(content = RebuildReq, description = "{sinceDays?, subscriberIds?…}"),
+    responses(
+        (status = 200, description = "统一信封 {code,msg,data}", body = ApiResp<Value>),
+    )
+)]
 pub async fn rebuild_subscriber(
     Json(req): Json<RebuildReq>,
 ) -> Result<Json<ApiResp<Value>>> {
@@ -950,6 +1040,16 @@ fn parse_ts(v: Option<&str>) -> Option<chrono::DateTime<chrono::Utc>> {
 // ———————— 投递流水端点 ———————
 
 /// POST /event-deliveries/query：投递流水分页。
+#[utoipa::path(
+    post,
+    path = "/api/flow/v1/event-deliveries/query",
+    tag = "事件订阅",
+    summary = "投递流水分页（订阅者/状态/定义key/命中规则过滤）",
+    request_body(content = DlvQueryReq, description = "{page?, pageSize?, subscriberId?, state?, channel?, definitionKey?, matchedRule?}"),
+    responses(
+        (status = 200, description = "统一信封 {code,msg,data}", body = ApiResp<Value>),
+    )
+)]
 pub async fn query_deliveries(Json(req): Json<DlvQueryReq>) -> Result<Json<ApiResp<Value>>> {
     let _ = crate::engine::flow().await?;
     let filter = DlvFilter {
@@ -969,6 +1069,16 @@ pub async fn query_deliveries(Json(req): Json<DlvQueryReq>) -> Result<Json<ApiRe
 
 /// POST /event-deliveries/stats：投递统计 KPI（时间窗 + emit 口径成功率）+ emit 侧
 /// 可观测计数（零命中/缺定义键/写失败）+ 旁路写失败计数（原 mon 端点口径并入此处）。
+#[utoipa::path(
+    post,
+    path = "/api/flow/v1/event-deliveries/stats",
+    tag = "事件订阅",
+    summary = "投递统计 KPI（时间窗 + emit 口径成功率）",
+    request_body(content = StatsReq, description = "{sinceDays?, subscriberId?…}"),
+    responses(
+        (status = 200, description = "统一信封 {code,msg,data}", body = ApiResp<Value>),
+    )
+)]
 pub async fn delivery_stats(Json(req): Json<StatsReq>) -> Result<Json<ApiResp<Value>>> {
     let _ = crate::engine::flow().await?;
     let mut stats = event_store::delivery_stats(
@@ -991,6 +1101,16 @@ pub async fn delivery_stats(Json(req): Json<StatsReq>) -> Result<Json<ApiResp<Va
 
 /// POST /event-deliveries/retry：死信重发（DEAD / 租约过期的 IN_FLIGHT → PENDING，
 /// attempts 归零 = 人工显式重发重置完整重试预算）。
+#[utoipa::path(
+    post,
+    path = "/api/flow/v1/event-deliveries/retry",
+    tag = "事件订阅",
+    summary = "死信重发（DEAD/租约过期 → PENDING）",
+    request_body(content = RetryDlvReq, description = "{ids | filter…}"),
+    responses(
+        (status = 200, description = "统一信封 {code,msg,data}", body = ApiResp<Value>),
+    )
+)]
 pub async fn retry_deliveries(Json(req): Json<RetryDlvReq>) -> Result<Json<ApiResp<Value>>> {
     ensure_auth_gate()?;
     let _ = crate::engine::flow().await?;
@@ -1010,6 +1130,16 @@ pub async fn retry_deliveries(Json(req): Json<RetryDlvReq>) -> Result<Json<ApiRe
 }
 
 /// POST /event-deliveries/skip：处置（DEAD/PENDING → SKIPPED，人工确认放弃的显式留痕）。
+#[utoipa::path(
+    post,
+    path = "/api/flow/v1/event-deliveries/skip",
+    tag = "事件订阅",
+    summary = "死信处置（→ SKIPPED 留痕）",
+    request_body(content = SkipDlvReq, description = "{ids | filter…}"),
+    responses(
+        (status = 200, description = "统一信封 {code,msg,data}", body = ApiResp<Value>),
+    )
+)]
 pub async fn skip_deliveries(Json(req): Json<SkipDlvReq>) -> Result<Json<ApiResp<Value>>> {
     ensure_auth_gate()?;
     let _ = crate::engine::flow().await?;
@@ -1023,6 +1153,16 @@ pub async fn skip_deliveries(Json(req): Json<SkipDlvReq>) -> Result<Json<ApiResp
 }
 
 /// POST /event-deliveries/purge：清理 DONE/SKIPPED 行（beforeDays 默认 7）。
+#[utoipa::path(
+    post,
+    path = "/api/flow/v1/event-deliveries/purge",
+    tag = "事件订阅",
+    summary = "清理 DONE/SKIPPED 行（beforeDays 默认 7）",
+    request_body(content = PurgeDlvReq, description = "{beforeDays?…}"),
+    responses(
+        (status = 200, description = "统一信封 {code,msg,data}", body = ApiResp<Value>),
+    )
+)]
 pub async fn purge_deliveries(Json(req): Json<PurgeDlvReq>) -> Result<Json<ApiResp<Value>>> {
     ensure_auth_gate()?;
     let _ = crate::engine::flow().await?;
@@ -1035,6 +1175,16 @@ pub async fn purge_deliveries(Json(req): Json<PurgeDlvReq>) -> Result<Json<ApiRe
 // ———————— 流程分组端点 ———————
 
 /// GET /definition-groups：分组列表（含每组定义数、启停标注）。分组量级极小不分页。
+#[utoipa::path(
+    post,
+    path = "/api/flow/v1/definition-groups",
+    tag = "事件订阅",
+    summary = "流程分组列表（含每组定义数）",
+    request_body(content = Value, description = "无请求体（可省略 body）"),
+    responses(
+        (status = 200, description = "统一信封 {code,msg,data}", body = ApiResp<Value>),
+    )
+)]
 pub async fn list_groups() -> Result<Json<ApiResp<Value>>> {
     let _ = crate::engine::flow().await?;
     let rows = event_store::list_groups(&db()).await.map_err(msg_err)?;
@@ -1043,6 +1193,16 @@ pub async fn list_groups() -> Result<Json<ApiResp<Value>>> {
 
 /// POST /definition-groups/save：新建/更新（name ≤64；排序即改 sortNo；启停只影响
 /// 定义页展示位，不参与运行时匹配）。
+#[utoipa::path(
+    post,
+    path = "/api/flow/v1/definition-groups/save",
+    tag = "事件订阅",
+    summary = "新建/更新分组（排序即改 sortNo）",
+    request_body(content = GroupSaveReq, description = "{id?, name, sortNo?, active?…}"),
+    responses(
+        (status = 200, description = "统一信封 {code,msg,data}", body = ApiResp<Value>),
+    )
+)]
 pub async fn save_group(Json(req): Json<GroupSaveReq>) -> Result<Json<ApiResp<Value>>> {
     ensure_auth_gate()?;
     let _ = crate::engine::flow().await?;
@@ -1072,6 +1232,16 @@ pub async fn save_group(Json(req): Json<GroupSaveReq>) -> Result<Json<ApiResp<Va
 }
 
 /// POST /definition-groups/delete：删除（组内有定义 → 400；单条 SQL 守卫防 TOCTOU）。
+#[utoipa::path(
+    post,
+    path = "/api/flow/v1/definition-groups/delete",
+    tag = "事件订阅",
+    summary = "删除分组（组内有定义 → 400）",
+    request_body(content = IdReq, description = "{id}"),
+    responses(
+        (status = 200, description = "统一信封 {code,msg,data}", body = ApiResp<Value>),
+    )
+)]
 pub async fn delete_group(Json(req): Json<IdReq>) -> Result<Json<ApiResp<Value>>> {
     ensure_auth_gate()?;
     let _ = crate::engine::flow().await?;
@@ -1083,6 +1253,16 @@ pub async fn delete_group(Json(req): Json<IdReq>) -> Result<Json<ApiResp<Value>>
 
 /// POST /definitions/query：定义分页（keyword=key/name 模糊、state、groupId/ungrouped；
 /// 附分组名）。定义量级小但此页是主入口，分页口径与其它列表页一致。
+#[utoipa::path(
+    post,
+    path = "/api/flow/v1/definitions/query",
+    tag = "事件订阅",
+    summary = "定义分页列表（key/name/state/groupId 过滤；附分组名）",
+    request_body(content = DefQueryReq, description = "{page?, pageSize?, key?, name?, state?, groupId?, ungrouped?…}"),
+    responses(
+        (status = 200, description = "统一信封 {code,msg,data}", body = ApiResp<Value>),
+    )
+)]
 pub async fn query_definitions(Json(req): Json<DefQueryReq>) -> Result<Json<ApiResp<Value>>> {
     let _ = crate::engine::flow().await?;
     let (page, size) = (req.page.max(1), req.page_size.clamp(1, 200));
@@ -1192,6 +1372,16 @@ pub async fn query_definitions(Json(req): Json<DefQueryReq>) -> Result<Json<ApiR
 ///
 /// **硬约束**：UPDATE 必带 updated_at = now()——路由缓存指纹含 definition 表
 /// MAX(updated_at)，换组后跨副本 ≤5s 感知（不 bump 则指纹永远不变、路由持续用旧组）。
+#[utoipa::path(
+    post,
+    path = "/api/flow/v1/definitions/set-group",
+    tag = "事件订阅",
+    summary = "批量设置定义分组（groupId null = 移出分组）",
+    request_body(content = SetGroupReq, description = "{keys, groupId?}"),
+    responses(
+        (status = 200, description = "统一信封 {code,msg,data}", body = ApiResp<Value>),
+    )
+)]
 pub async fn set_definition_group(Json(req): Json<SetGroupReq>) -> Result<Json<ApiResp<Value>>> {
     ensure_auth_gate()?;
     let _ = crate::engine::flow().await?;

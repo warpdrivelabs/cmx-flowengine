@@ -529,6 +529,16 @@ async fn load_view(rt: &FlowRuntime, instance_id: &str) -> Result<Json<ApiResp<V
 
 /// 全部流程定义 → 前端画图用的 JSON（每个含节点 + 边）。来源引擎已装载定义（运行态视角）。
 /// R4.1：只列各 key 的 active 版本（注册表含在跑 pin 的历史版本，画图列表不重复出）。
+#[utoipa::path(
+    post,
+    path = "/api/flow/v1/definitions/list",
+    tag = "定义",
+    summary = "引擎已装载定义列表（画图用）",
+    request_body(content = Value, description = "无请求体（可省略 body）"),
+    responses(
+        (status = 200, description = "统一信封 {code,msg,data}", body = ApiResp<Value>),
+    )
+)]
 pub async fn get_definitions(
 ) -> Result<Json<ApiResp<Value>>> {
     let rt = flow().await?;
@@ -544,6 +554,16 @@ pub async fn get_definitions(
 /// 设计器用的定义列表 → 来源定义库（草稿 + 已发布全都列，设计态视角）。
 /// 与 get_definitions 区别：那个是引擎运行态已装载的；这个是库里所有可编辑的定义。
 /// 每条附带版本序列（versions[]，版本号降序，含变更说明），activeVersion=当前生效版本。
+#[utoipa::path(
+    post,
+    path = "/api/flow/v1/design/definitions",
+    tag = "定义",
+    summary = "设计器定义列表（草稿+已发布，含版本序列）",
+    request_body(content = Value, description = "无请求体（可省略 body）"),
+    responses(
+        (status = 200, description = "统一信封 {code,msg,data}", body = ApiResp<Value>),
+    )
+)]
 pub async fn list_design_definitions(
 ) -> Result<Json<ApiResp<Value>>> {
     let rt = flow().await?;
@@ -608,7 +628,7 @@ fn version_meta_view(v: &cmx_flow_def::VersionMeta) -> Value {
 }
 
 /// 设计器：存草稿请求。
-#[derive(Deserialize)]
+#[derive(Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct SaveDraftReq {
     name: String,
@@ -634,6 +654,16 @@ pub struct SaveDraftReq {
 }
 
 /// 设计器：存草稿（先试编译挡回非法 BPMN）。
+#[utoipa::path(
+    post,
+    path = "/api/flow/v1/definitions/draft",
+    tag = "定义",
+    summary = "存草稿（试编译校验）",
+    request_body(content = SaveDraftReq, description = "{key, name, domain?, application?, module?, category?, bpmnXml, note?}"),
+    responses(
+        (status = 200, description = "统一信封 {code,msg,data}", body = ApiResp<Value>),
+    )
+)]
 pub async fn save_definition_draft(
     Json(req): Json<SaveDraftReq>,
 ) -> Result<Json<ApiResp<Value>>> {
@@ -693,13 +723,23 @@ pub async fn save_definition_draft(
 /// 与 save_draft 走同一道编译闸，但纯只读——设计器在保存前就能拿到真实诊断（无 start、
 /// 死循环、网关无出口、引擎不支持的元素等），而非假的「有没有 process 字样」。
 /// 语法/拓扑非法也回 HTTP 200 + `{valid:false,error}`，便于前端就地渲染，无需 catch。
-#[derive(Deserialize)]
+#[derive(Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ValidateDefReq {
     /// 设计器导出的 BPMN 2.0 XML。
     bpmn_xml: String,
 }
 
+#[utoipa::path(
+    post,
+    path = "/api/flow/v1/definitions/validate",
+    tag = "定义",
+    summary = "校验 BPMN XML（不落库）",
+    request_body(content = ValidateDefReq, description = "{xml}"),
+    responses(
+        (status = 200, description = "统一信封 {code,msg,data}", body = ApiResp<Value>),
+    )
+)]
 pub async fn validate_definition(
     Json(req): Json<ValidateDefReq>,
 ) -> Result<Json<ApiResp<Value>>> {
@@ -742,7 +782,7 @@ where
 
 /// 可选 ?version=N：取指定历史版本的 XML（版本切换用），不传则取当前草稿。
 /// 定义详情请求：key 定位 + 可选历史版本（缺省看草稿/当前生效）。
-#[derive(Deserialize)]
+#[derive(Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct DefinitionDetailReq {
     /// 流程定义 key。
@@ -794,6 +834,16 @@ mod version_de_tests {
 }
 
 /// POST /definitions/detail —— 取定义详情（含 BPMN XML 与版本序列）。
+#[utoipa::path(
+    post,
+    path = "/api/flow/v1/definitions/detail",
+    tag = "定义",
+    summary = "定义详情（含 BPMN XML 与版本序列；version 看历史）",
+    request_body(content = DefinitionDetailReq, description = "{key, version?}"),
+    responses(
+        (status = 200, description = "统一信封 {code,msg,data}", body = ApiResp<Value>),
+    )
+)]
 pub async fn get_definition_detail(
     Json(q): Json<DefinitionDetailReq>,
 ) -> Result<Json<ApiResp<Value>>> {
@@ -846,6 +896,16 @@ pub async fn get_definition_detail(
 /// ⑤：取一个定义的变量声明 + 摊平路径列表（设计器下拉的唯一数据源）。`version` 看指定版本。
 ///
 /// `POST /definitions/variables`（body: {key, version?}）
+#[utoipa::path(
+    post,
+    path = "/api/flow/v1/definitions/variables",
+    tag = "定义",
+    summary = "定义变量声明 + 摊平路径列表（设计器下拉）",
+    request_body(content = DefinitionDetailReq, description = "{key, version?}"),
+    responses(
+        (status = 200, description = "统一信封 {code,msg,data}", body = ApiResp<Value>),
+    )
+)]
 pub async fn get_definition_variables(
     Json(q): Json<DefinitionDetailReq>,
 ) -> Result<Json<ApiResp<Value>>> {
@@ -897,11 +957,23 @@ pub async fn get_definition_variables(
 }
 
 /// ⑤：校验一份变量声明的 shape（设计器保存前用）。body = { schema: [VarDecl...] }。
-#[derive(Deserialize)]
+#[derive(Deserialize, utoipa::ToSchema)]
 pub struct ValidateVarsReq {
+    /// 内核 VarSchema 不入 schema 树（红线：cmx-flow-model 不加 utoipa 依赖），按通用对象展示。
+    #[schema(value_type = Object)]
     schema: cmx_flow_model::VarSchema,
 }
 
+#[utoipa::path(
+    post,
+    path = "/api/flow/v1/definitions/variables/validate",
+    tag = "定义",
+    summary = "校验变量声明 shape",
+    request_body(content = ValidateVarsReq, description = "{schema: VarDecl[]}"),
+    responses(
+        (status = 200, description = "统一信封 {code,msg,data}", body = ApiResp<Value>),
+    )
+)]
 pub async fn validate_definition_variables(
     Json(req): Json<ValidateVarsReq>,
 ) -> Result<Json<ApiResp<Value>>> {
@@ -917,7 +989,7 @@ pub async fn validate_definition_variables(
 }
 
 /// 设计器：发布请求。note = 本次发布的变更说明（可空）。
-#[derive(Deserialize)]
+#[derive(Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct PublishReq {
     /// 待发布定义 key。
@@ -996,6 +1068,16 @@ fn ensure_publishable_xml(xml: &str) -> Result<()> {
 
 /// 设计器：发布（草稿 → 版本 +1）。**H1：发布即热装载到运行引擎，无需重启。**
 /// `POST /definitions/publish`（body: {key, note?, publishedBy?}）。
+#[utoipa::path(
+    post,
+    path = "/api/flow/v1/definitions/publish",
+    tag = "定义",
+    summary = "发布（版本+1，热装载即时生效）",
+    request_body(content = PublishReq, description = "{key, note?, publishedBy?}"),
+    responses(
+        (status = 200, description = "统一信封 {code,msg,data}", body = ApiResp<Value>),
+    )
+)]
 pub async fn publish_definition(
     Json(req): Json<PublishReq>,
 ) -> Result<Json<ApiResp<Value>>> {
@@ -1035,13 +1117,23 @@ pub async fn publish_definition(
 }
 
 /// 定义 key 定位请求（版本列表等单定义只读端点共用）。
-#[derive(Deserialize)]
+#[derive(Deserialize, utoipa::ToSchema)]
 pub struct DefinitionKeyReq {
     /// 流程定义 key。
     key: String,
 }
 
 /// 设计器：列某定义的全部版本（版本号降序）。`POST /definitions/versions/list`。
+#[utoipa::path(
+    post,
+    path = "/api/flow/v1/definitions/versions/list",
+    tag = "定义",
+    summary = "版本列表（版本号降序）",
+    request_body(content = DefinitionKeyReq, description = "{key}"),
+    responses(
+        (status = 200, description = "统一信封 {code,msg,data}", body = ApiResp<Value>),
+    )
+)]
 pub async fn list_definition_versions(
     Json(req): Json<DefinitionKeyReq>,
 ) -> Result<Json<ApiResp<Value>>> {
@@ -1069,7 +1161,7 @@ pub async fn list_definition_versions(
 }
 
 /// 定义版本定位请求（activate / delete 共用）。
-#[derive(Deserialize)]
+#[derive(Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct DefinitionVersionReq {
     /// 流程定义 key。
@@ -1080,6 +1172,16 @@ pub struct DefinitionVersionReq {
 
 /// 设计器：激活指定版本为当前生效版本（对标报表「设为默认版本」）。
 /// `POST /definitions/versions/activate`（body: {key, version}）。激活即热装载生效。
+#[utoipa::path(
+    post,
+    path = "/api/flow/v1/definitions/versions/activate",
+    tag = "定义",
+    summary = "激活指定版本（对标报表设默认版本）",
+    request_body(content = DefinitionVersionReq, description = "{key, version}"),
+    responses(
+        (status = 200, description = "统一信封 {code,msg,data}", body = ApiResp<Value>),
+    )
+)]
 pub async fn activate_definition_version(
     Json(req): Json<DefinitionVersionReq>,
 ) -> Result<Json<ApiResp<Value>>> {
@@ -1116,6 +1218,16 @@ pub async fn activate_definition_version(
 
 /// 设计器：删除某历史版本（不能删当前生效版本；R4.1 起也不能删在跑实例 pin 的版本）。
 /// `POST /definitions/versions/delete`（body: {key, version}）。
+#[utoipa::path(
+    post,
+    path = "/api/flow/v1/definitions/versions/delete",
+    tag = "定义",
+    summary = "删除历史版本（不能删当前生效版本）",
+    request_body(content = DefinitionVersionReq, description = "{key, version}"),
+    responses(
+        (status = 200, description = "统一信封 {code,msg,data}", body = ApiResp<Value>),
+    )
+)]
 pub async fn delete_definition_version(
     Json(req): Json<DefinitionVersionReq>,
 ) -> Result<Json<ApiResp<Value>>> {
@@ -1146,7 +1258,7 @@ pub async fn delete_definition_version(
 // ————————————————————— 实例 —————————————————————
 
 /// 单据引用（F1）：表单产出的业务单据坐标，发起时随实例关联落库。
-#[derive(Deserialize, Clone)]
+#[derive(Deserialize, Clone, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct BizLinkReq {
     biz_table: String,
@@ -1164,7 +1276,7 @@ pub struct BizLinkReq {
 /// 2026-09-03 R2（014）：旧字段 `applicant/amount/approvers` 兼容垫片与
 /// `CR-{applicant}` businessKey 兜底**已下线**——盘点确认仓内零调用方（task-form
 /// 走 variables + 显式 businessKey；tests 走引擎 API；demo 自有 StartReq 不经本端点）。
-#[derive(Deserialize)]
+#[derive(Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct StartReq {
     #[serde(default)]
@@ -1193,6 +1305,16 @@ impl StartReq {
 }
 
 /// 启动一个流程实例。
+#[utoipa::path(
+    post,
+    path = "/api/flow/v1/instances/start",
+    tag = "实例",
+    summary = "起实例（definitionKey 必传；可带 bizLink 绑单据）",
+    request_body(content = StartReq, description = "{definitionKey, businessKey?, orgId?, dimensions?, variables?, bizLink?}"),
+    responses(
+        (status = 200, description = "统一信封 {code,msg,data}", body = ApiResp<Value>),
+    )
+)]
 pub async fn start_instance(
     Json(req): Json<StartReq>,
 ) -> Result<Json<ApiResp<Value>>> {
@@ -1308,13 +1430,23 @@ pub async fn start_instance(
 
 /// 实例 id 定位请求（detail/children/variables/biz/comments/activities/suspend/resume 等
 /// 单实例端点共用）。
-#[derive(Deserialize)]
+#[derive(Deserialize, utoipa::ToSchema)]
 pub struct InstanceIdReq {
     /// 实例 id。
     id: String,
 }
 
 /// POST /instances/detail —— 单实例详情（含轨迹快照）。
+#[utoipa::path(
+    post,
+    path = "/api/flow/v1/instances/detail",
+    tag = "实例",
+    summary = "实例详情/轨迹",
+    request_body(content = InstanceIdReq, description = "{id}"),
+    responses(
+        (status = 200, description = "统一信封 {code,msg,data}", body = ApiResp<Value>),
+    )
+)]
 pub async fn get_instance(
     Json(req): Json<InstanceIdReq>,
 ) -> Result<Json<ApiResp<Value>>> {
@@ -1332,6 +1464,16 @@ pub async fn get_instance(
 }
 
 /// POST /instances/children —— 列某实例的子实例（M5.1 子流程）。
+#[utoipa::path(
+    post,
+    path = "/api/flow/v1/instances/children",
+    tag = "实例",
+    summary = "子实例列表（M5.1）",
+    request_body(content = InstanceIdReq, description = "{id}"),
+    responses(
+        (status = 200, description = "统一信封 {code,msg,data}", body = ApiResp<Value>),
+    )
+)]
 pub async fn get_children(
     Json(req): Json<InstanceIdReq>,
 ) -> Result<Json<ApiResp<Value>>> {
@@ -1355,7 +1497,7 @@ pub async fn get_children(
 }
 
 /// 取消实例请求。
-#[derive(Deserialize)]
+#[derive(Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct CancelReq {
     /// 实例 id。
@@ -1370,6 +1512,16 @@ pub struct CancelReq {
 /// T0b 授权：有用户身份时须为发起人（variables.initiator，服务端判定）；无身份放行——
 /// 覆盖两类合法通道：宿主未挂 auth 中间件（平台内嵌形态，平台 mw_auth 兜底）与纯服务调用
 /// （X-API-Key 无委托令牌，运维/业务后端代理）。initiator 缺失的老数据放行 + warn。
+#[utoipa::path(
+    post,
+    path = "/api/flow/v1/instances/cancel",
+    tag = "实例",
+    summary = "撤单/取消（发起人方可）",
+    request_body(content = CancelReq, description = "{id, reason?}"),
+    responses(
+        (status = 200, description = "统一信封 {code,msg,data}", body = ApiResp<Value>),
+    )
+)]
 pub async fn cancel_instance(
     Json(req): Json<CancelReq>,
 ) -> Result<Json<ApiResp<Value>>> {
@@ -1401,7 +1553,7 @@ pub async fn cancel_instance(
 }
 
 /// 撤回 / 取回（④）请求体。
-#[derive(Deserialize)]
+#[derive(Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct WithdrawReq {
     /// 实例 id。
@@ -1417,6 +1569,16 @@ pub struct WithdrawReq {
 /// T0b 授权：以服务端身份为准（`current_user`==`variables.initiator`），body.user 仅作
 /// 留痕回退——其来自前端 localStorage，与 JWT sub 可能不同源，不能作为鉴权依据。
 /// auth 中间件已生效却拿不到用户身份（纯服务调用/委托令牌验签失败）→ 拒绝（取回是敏感动作）。
+#[utoipa::path(
+    post,
+    path = "/api/flow/v1/instances/withdraw",
+    tag = "实例",
+    summary = "撤回/取回（发起人拉回发起处重交）",
+    request_body(content = WithdrawReq, description = "{id, user, reason?}"),
+    responses(
+        (status = 200, description = "统一信封 {code,msg,data}", body = ApiResp<Value>),
+    )
+)]
 pub async fn withdraw_instance(
     Json(req): Json<WithdrawReq>,
 ) -> Result<Json<ApiResp<Value>>> {
@@ -1456,7 +1618,7 @@ pub async fn withdraw_instance(
 }
 
 /// 是否可撤回查询（④）请求体。
-#[derive(Deserialize)]
+#[derive(Deserialize, utoipa::ToSchema)]
 pub struct WithdrawableReq {
     /// 实例 id。
     id: String,
@@ -1466,6 +1628,16 @@ pub struct WithdrawableReq {
 
 /// POST /instances/withdrawable —— 查一个实例是否可被某用户撤回（④，只读），
 /// 供前端「取回」按钮点亮/置灰 + 原因提示。
+#[utoipa::path(
+    post,
+    path = "/api/flow/v1/instances/withdrawable",
+    tag = "实例",
+    summary = "是否可撤回查询（取回按钮点亮/置灰）",
+    request_body(content = WithdrawableReq, description = "{id, user}"),
+    responses(
+        (status = 200, description = "统一信封 {code,msg,data}", body = ApiResp<Value>),
+    )
+)]
 pub async fn get_withdrawable(
     Json(q): Json<WithdrawableReq>,
 ) -> Result<Json<ApiResp<Value>>> {
@@ -1484,6 +1656,16 @@ pub async fn get_withdrawable(
 // ————————————————————— F1：变量 / 单据关联 —————————————————————
 
 /// POST /instances/variables —— 只读取实例变量（表单办理态拉流程上下文用）。
+#[utoipa::path(
+    post,
+    path = "/api/flow/v1/instances/variables",
+    tag = "实例",
+    summary = "读实例变量（办理态拉流程上下文）",
+    request_body(content = InstanceIdReq, description = "{id}"),
+    responses(
+        (status = 200, description = "统一信封 {code,msg,data}", body = ApiResp<Value>),
+    )
+)]
 pub async fn get_instance_variables(
     Json(req): Json<InstanceIdReq>,
 ) -> Result<Json<ApiResp<Value>>> {
@@ -1501,7 +1683,7 @@ pub async fn get_instance_variables(
 }
 
 /// 变量变更历史请求。
-#[derive(Deserialize)]
+#[derive(Deserialize, utoipa::ToSchema)]
 pub struct VarHistoryReq {
     /// 实例 id。
     id: String,
@@ -1511,6 +1693,16 @@ pub struct VarHistoryReq {
 }
 
 /// POST /instances/variables/history —— 变量变更历史（时间正序）。
+#[utoipa::path(
+    post,
+    path = "/api/flow/v1/instances/variables/history",
+    tag = "实例",
+    summary = "变量变更历史（时间正序）",
+    request_body(content = VarHistoryReq, description = "{id, limit?}"),
+    responses(
+        (status = 200, description = "统一信封 {code,msg,data}", body = ApiResp<Value>),
+    )
+)]
 pub async fn get_instance_var_history(
     Json(q): Json<VarHistoryReq>,
 ) -> Result<Json<ApiResp<Value>>> {
@@ -1543,13 +1735,23 @@ pub async fn get_instance_var_history(
     )))
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, utoipa::ToSchema)]
 pub struct SweepReq {
     #[serde(default)]
     days: Option<i64>,
 }
 
 /// POST /admin/var-history/sweep —— TTL 归档：删除 days 天前的变量历史（默认 90 天）。
+#[utoipa::path(
+    post,
+    path = "/api/flow/v1/admin/var-history/sweep",
+    tag = "实例",
+    summary = "变量历史 TTL 归档清理（运维）",
+    request_body(content = SweepReq, description = "{days?}"),
+    responses(
+        (status = 200, description = "统一信封 {code,msg,data}", body = ApiResp<Value>),
+    )
+)]
 pub async fn sweep_var_history(Json(req): Json<SweepReq>) -> Result<Json<ApiResp<Value>>> {
     let rt = flow().await?;
     let days = req.days.unwrap_or(90);
@@ -1569,7 +1771,7 @@ pub async fn sweep_var_history(Json(req): Json<SweepReq>) -> Result<Json<ApiResp
 // 客户端逐字节对齐（POST /identity/resolve → {userIds}；GET /dimensions/ancestors → {ancestors}）。
 // 平台若要 `/api/iam/flow-identity/*` 前缀，反代到这两个端点即可（同一契约）。
 
-#[derive(Deserialize)]
+#[derive(Deserialize, utoipa::ToSchema)]
 pub struct IdentityResolveReq {
     /// 候选类型（USER/ROLE/POSITION/ORG/ORG_LEADER/INITIATOR/INITIATOR_LEADER）。
     kind: String,
@@ -1586,6 +1788,16 @@ pub struct IdentityResolveReq {
 /// POST /identity/resolve —— 回连身份解析（镜像 AssigneeResolver）。{kind,value,ctx} → {userIds}。
 /// **返回裸 JSON**（`{userIds:[..]}`，无 {code,msg,data} 信封）——契约对齐 HttpAssigneeResolver 期望的
 /// 外部身份服务响应体，故不能用 ApiResp 包裹。
+#[utoipa::path(
+    post,
+    path = "/api/flow/v1/identity/resolve",
+    tag = "子流程路由",
+    summary = "身份解析（②→user/group→user 展开）",
+    request_body(content = IdentityResolveReq, description = "{kind, value?, initiator?, orgId?…}"),
+    responses(
+        (status = 200, description = "裸 JSON 祖先链（HttpDimensionResolver 契约）", body = Value),
+    )
+)]
 pub async fn resolve_identity(Json(req): Json<IdentityResolveReq>) -> Result<Json<Value>> {
     let _rt = flow().await?;
     let kind: CandidateKind = serde_json::from_value(json!(req.kind))
@@ -1606,7 +1818,7 @@ pub async fn resolve_identity(Json(req): Json<IdentityResolveReq>) -> Result<Jso
     Ok(Json(json!({ "userIds": user_ids })))
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, utoipa::ToSchema)]
 pub struct DimAncestorsQuery {
     /// 路由维度 key（缺省 org）。
     #[serde(rename = "dimKey", default)]
@@ -1619,6 +1831,16 @@ pub struct DimAncestorsQuery {
 /// POST /dimensions/ancestors（body: {dimKey?, dimValue}）—— 回连维度层级（RD5）。
 /// 返回祖先链（由近及远）。**返回裸 JSON**（`{ancestors:[..]}`，无信封）——契约对齐
 /// HttpDimensionResolver 期望。
+#[utoipa::path(
+    post,
+    path = "/api/flow/v1/dimensions/ancestors",
+    tag = "子流程路由",
+    summary = "维度层级祖先链（裸 JSON，HttpDimensionResolver 契约）",
+    request_body(content = DimAncestorsQuery, description = "{dimKey?, dimValue}"),
+    responses(
+        (status = 200, description = "裸 JSON 祖先链（HttpDimensionResolver 契约）", body = Value),
+    )
+)]
 pub async fn get_dimension_ancestors(Json(q): Json<DimAncestorsQuery>) -> Result<Json<Value>> {
     let rt = flow().await?;
     let dim_key = q.dim_key.clone().unwrap_or_else(|| "org".to_string());
@@ -1635,6 +1857,16 @@ pub async fn get_dimension_ancestors(Json(q): Json<DimAncestorsQuery>) -> Result
 
 /// 正向：实例 → 绑的业务单据。
 /// POST /instances/biz —— 实例绑定的单据坐标列表。
+#[utoipa::path(
+    post,
+    path = "/api/flow/v1/instances/biz",
+    tag = "实例",
+    summary = "实例绑定的单据坐标",
+    request_body(content = InstanceIdReq, description = "{id}"),
+    responses(
+        (status = 200, description = "统一信封 {code,msg,data}", body = ApiResp<Value>),
+    )
+)]
 pub async fn get_instance_biz(
     Json(req): Json<InstanceIdReq>,
 ) -> Result<Json<ApiResp<Value>>> {
@@ -1646,7 +1878,7 @@ pub async fn get_instance_biz(
 }
 
 /// 单据坐标请求（单据 → 实例列表）。
-#[derive(Deserialize)]
+#[derive(Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct BizInstancesReq {
     /// 业务表名（如 cv_mdm_apply）。
@@ -1656,6 +1888,16 @@ pub struct BizInstancesReq {
 }
 
 /// POST /biz/instances —— 反向：业务单据 → 关联的流程实例（业务列表页显示「审批中」用）。
+#[utoipa::path(
+    post,
+    path = "/api/flow/v1/biz/instances",
+    tag = "实例",
+    summary = "业务单据 → 关联实例（业务列表页显示审批中）",
+    request_body(content = BizInstancesReq, description = "{bizTable, bizId}"),
+    responses(
+        (status = 200, description = "统一信封 {code,msg,data}", body = ApiResp<Value>),
+    )
+)]
 pub async fn get_biz_instances(
     Json(req): Json<BizInstancesReq>,
 ) -> Result<Json<ApiResp<Value>>> {
@@ -1681,6 +1923,16 @@ pub async fn get_biz_instances(
 }
 
 /// POST /instances/comments —— F3：某实例的审批意见历史（表单审批区展示）。
+#[utoipa::path(
+    post,
+    path = "/api/flow/v1/instances/comments",
+    tag = "实例",
+    summary = "审批意见历史（表单审批区）",
+    request_body(content = InstanceIdReq, description = "{id}"),
+    responses(
+        (status = 200, description = "统一信封 {code,msg,data}", body = ApiResp<Value>),
+    )
+)]
 pub async fn get_instance_comments(
     Json(req): Json<InstanceIdReq>,
 ) -> Result<Json<ApiResp<Value>>> {
@@ -1697,6 +1949,16 @@ pub async fn get_instance_comments(
 // ————————————————————— F4：表单注册表 + 发起态 —————————————————————
 
 /// POST /forms/query —— 列全部表单绑定（设计器选 formKey、待办中心解析用，无参）。
+#[utoipa::path(
+    post,
+    path = "/api/flow/v1/forms/query",
+    tag = "表单",
+    summary = "表单绑定列表（设计器选 formKey）",
+    request_body(content = Value, description = "无请求体（可省略 body）"),
+    responses(
+        (status = 200, description = "统一信封 {code,msg,data}", body = ApiResp<Value>),
+    )
+)]
 pub async fn list_form_bindings(
 ) -> Result<Json<ApiResp<Value>>> {
     let _rt = flow().await?;
@@ -1705,7 +1967,7 @@ pub async fn list_form_bindings(
 }
 
 /// 表单 key 定位请求。
-#[derive(Deserialize)]
+#[derive(Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct FormKeyReq {
     /// 表单 key。
@@ -1713,6 +1975,16 @@ pub struct FormKeyReq {
 }
 
 /// POST /forms/detail —— 取单条表单绑定（待办打开表单时解析 formKey → 页坐标）。
+#[utoipa::path(
+    post,
+    path = "/api/flow/v1/forms/detail",
+    tag = "表单",
+    summary = "取单条表单绑定（formKey → 页坐标）",
+    request_body(content = FormKeyReq, description = "{formKey}"),
+    responses(
+        (status = 200, description = "统一信封 {code,msg,data}", body = ApiResp<Value>),
+    )
+)]
 pub async fn get_form_binding(
     Json(req): Json<FormKeyReq>,
 ) -> Result<Json<ApiResp<Value>>> {
@@ -1724,7 +1996,7 @@ pub async fn get_form_binding(
 }
 
 /// upsert 表单绑定请求（管理面/设计器保存用）。字段与 cmx_flow_form_binding 行一一对应。
-#[derive(Deserialize)]
+#[derive(Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct FormBindingReq {
     /// 表单 key（userTask formKey 引用）。
@@ -1763,6 +2035,16 @@ fn default_native() -> String {
 }
 
 /// POST /forms/save —— upsert 一条表单绑定（body: FormBindingReq）。
+#[utoipa::path(
+    post,
+    path = "/api/flow/v1/forms/save",
+    tag = "表单",
+    summary = "upsert 表单绑定（写闸 + kind 校验）",
+    request_body(content = FormBindingReq, description = "{formKey, kind, nativePage?, nativeView?, htmlPage?, bizTable?, workspaceNode?, console?…}"),
+    responses(
+        (status = 200, description = "统一信封 {code,msg,data}", body = ApiResp<Value>),
+    )
+)]
 pub async fn save_form_binding(
     Json(req): Json<FormBindingReq>,
 ) -> Result<Json<ApiResp<Value>>> {
@@ -1798,13 +2080,23 @@ pub async fn save_form_binding(
 }
 
 /// 删除表单绑定请求。幂等：不存在也返回成功（deleted=0）。
-#[derive(Deserialize)]
+#[derive(Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct DeleteFormBindingReq {
     /// 表单 key。
     form_key: String,
 }
 
+#[utoipa::path(
+    post,
+    path = "/api/flow/v1/forms/delete",
+    tag = "表单",
+    summary = "删除表单绑定（被定义引用则拒绝）",
+    request_body(content = DeleteFormBindingReq, description = "{formKey}"),
+    responses(
+        (status = 200, description = "统一信封 {code,msg,data}", body = ApiResp<Value>),
+    )
+)]
 pub async fn delete_form_binding(
     Json(req): Json<DeleteFormBindingReq>,
 ) -> Result<Json<ApiResp<Value>>> {
@@ -1843,6 +2135,16 @@ pub async fn delete_form_binding(
 
 /// POST /startable —— 可发起流程列表（发起态）：引擎已装载定义 + 其 startFormKey（无参）。
 /// R4.1：发起走 active 语义——只列各 key 的 active 版本。
+#[utoipa::path(
+    post,
+    path = "/api/flow/v1/startable",
+    tag = "表单",
+    summary = "可发起流程列表（含 startFormKey）",
+    request_body(content = Value, description = "无请求体（可省略 body）"),
+    responses(
+        (status = 200, description = "统一信封 {code,msg,data}", body = ApiResp<Value>),
+    )
+)]
 pub async fn list_startable_definitions(
 ) -> Result<Json<ApiResp<Value>>> {
     let rt = flow().await?;
@@ -1863,7 +2165,7 @@ pub async fn list_startable_definitions(
 // ————————————————————— 任务 —————————————————————
 
 /// 办结任务请求。
-#[derive(Deserialize)]
+#[derive(Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct CompleteReq {
     /// 任务 id。
@@ -1891,6 +2193,16 @@ pub struct CompleteReq {
 /// T0b 授权：有用户身份时须为该任务的 assignee 或候选（物化候选表）；auth 中间件已生效却
 /// 拿不到身份（纯服务调用/委托令牌验签失败）→ 拒绝——审批动作不允许无身份代办。
 /// 宿主未挂 auth（平台内嵌形态）→ 放行（平台 mw_auth 兜底，现状兼容）。
+#[utoipa::path(
+    post,
+    path = "/api/flow/v1/tasks/complete",
+    tag = "待办",
+    summary = "办结任务（变量合并 + 意见留痕 + 事件）",
+    request_body(content = CompleteReq, description = "{taskId, instanceId, variables?, decision?, comment?, operator?}"),
+    responses(
+        (status = 200, description = "统一信封 {code,msg,data}", body = ApiResp<Value>),
+    )
+)]
 pub async fn complete_task(
     Json(req): Json<CompleteReq>,
 ) -> Result<Json<ApiResp<Value>>> {
@@ -2038,7 +2350,7 @@ pub async fn complete_task(
 }
 
 /// 认领任务请求（M4.1）。
-#[derive(Deserialize)]
+#[derive(Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ClaimReq {
     /// 任务 id。
@@ -2050,6 +2362,16 @@ pub struct ClaimReq {
 }
 
 /// POST /tasks/claim —— 认领一个候选任务（M4.1）。
+#[utoipa::path(
+    post,
+    path = "/api/flow/v1/tasks/claim",
+    tag = "待办",
+    summary = "认领候选任务",
+    request_body(content = ClaimReq, description = "{taskId, instanceId, userId}"),
+    responses(
+        (status = 200, description = "统一信封 {code,msg,data}", body = ApiResp<Value>),
+    )
+)]
 pub async fn claim_task(
     Json(req): Json<ClaimReq>,
 ) -> Result<Json<ApiResp<Value>>> {
@@ -2068,7 +2390,7 @@ pub async fn claim_task(
 }
 
 /// 转办/委派请求（M4.3，transfer 与 delegate 共用）。
-#[derive(Deserialize)]
+#[derive(Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct TransferReq {
     /// 任务 id。
@@ -2085,6 +2407,16 @@ pub struct TransferReq {
 }
 
 /// POST /tasks/transfer —— 转办（M4.3）。
+#[utoipa::path(
+    post,
+    path = "/api/flow/v1/tasks/transfer",
+    tag = "待办",
+    summary = "转办",
+    request_body(content = TransferReq, description = "{taskId, instanceId, fromUser, toUser, reason?}"),
+    responses(
+        (status = 200, description = "统一信封 {code,msg,data}", body = ApiResp<Value>),
+    )
+)]
 pub async fn transfer_task(
     Json(req): Json<TransferReq>,
 ) -> Result<Json<ApiResp<Value>>> {
@@ -2110,7 +2442,7 @@ pub async fn transfer_task(
 }
 
 /// 退回 / 驳回（P6）请求体。camelCase（对齐前端 instanceId 等）。
-#[derive(Deserialize)]
+#[derive(Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct RejectReq {
     /// 任务 id。
@@ -2131,6 +2463,16 @@ pub struct RejectReq {
 }
 
 /// POST /tasks/reject —— 退回 / 驳回（P6）：把待办打回之前的节点重新办理。
+#[utoipa::path(
+    post,
+    path = "/api/flow/v1/tasks/reject",
+    tag = "待办",
+    summary = "退回/驳回（可指定目标节点）",
+    request_body(content = RejectReq, description = "{taskId, instanceId, fromUser?, targetBpmnId?, reason?, variables?}"),
+    responses(
+        (status = 200, description = "统一信封 {code,msg,data}", body = ApiResp<Value>),
+    )
+)]
 pub async fn reject_task(
     Json(req): Json<RejectReq>,
 ) -> Result<Json<ApiResp<Value>>> {
@@ -2199,7 +2541,7 @@ pub async fn reject_task(
 }
 
 /// 退回可选目标查询请求（③）。
-#[derive(Deserialize)]
+#[derive(Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct RejectTargetsReq {
     /// 任务 id。
@@ -2210,6 +2552,16 @@ pub struct RejectTargetsReq {
 
 /// POST /tasks/reject-targets —— 列举一个任务的全部合法退回目标（③，只读），
 /// 供前端「退回到…」选择器。
+#[utoipa::path(
+    post,
+    path = "/api/flow/v1/tasks/reject-targets",
+    tag = "待办",
+    summary = "合法退回目标列表（③ 退回到…选择器）",
+    request_body(content = RejectTargetsReq, description = "{taskId, instanceId}"),
+    responses(
+        (status = 200, description = "统一信封 {code,msg,data}", body = ApiResp<Value>),
+    )
+)]
 pub async fn get_reject_targets(
     Json(q): Json<RejectTargetsReq>,
 ) -> Result<Json<ApiResp<Value>>> {
@@ -2242,7 +2594,7 @@ pub async fn get_reject_targets(
 }
 
 /// 重试 incident（H2）请求体。
-#[derive(Deserialize)]
+#[derive(Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct RetryIncidentReq {
     /// 实例 id。
@@ -2253,7 +2605,7 @@ pub struct RetryIncidentReq {
 }
 
 /// 运维改变量（H4）请求体。
-#[derive(Deserialize)]
+#[derive(Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct SetVarsReq {
     /// 实例 id。
@@ -2305,6 +2657,16 @@ async fn record_var_history(rt: &FlowRuntime, changes: &[cmx_flow_store_pg::VarC
 }
 
 /// POST /instances/set-variables —— 运维干预：改实例变量（H4，修数据后可再 retry-incident）。
+#[utoipa::path(
+    post,
+    path = "/api/flow/v1/instances/set-variables",
+    tag = "实例",
+    summary = "运维改变量（修数据后可再 retry-incident）",
+    request_body(content = SetVarsReq, description = "{id, variables}"),
+    responses(
+        (status = 200, description = "统一信封 {code,msg,data}", body = ApiResp<Value>),
+    )
+)]
 pub async fn set_instance_variables(
     Json(req): Json<SetVarsReq>,
 ) -> Result<Json<ApiResp<Value>>> {
@@ -2340,6 +2702,16 @@ pub async fn set_instance_variables(
 }
 
 /// POST /instances/suspend —— 挂起实例（A7）。
+#[utoipa::path(
+    post,
+    path = "/api/flow/v1/instances/suspend",
+    tag = "实例",
+    summary = "挂起实例（运维闸）",
+    request_body(content = InstanceIdReq, description = "{id}"),
+    responses(
+        (status = 200, description = "统一信封 {code,msg,data}", body = ApiResp<Value>),
+    )
+)]
 pub async fn suspend_instance(
     Json(req): Json<InstanceIdReq>,
 ) -> Result<Json<ApiResp<Value>>> {
@@ -2352,6 +2724,16 @@ pub async fn suspend_instance(
 }
 
 /// POST /instances/resume —— 恢复实例（A7）。
+#[utoipa::path(
+    post,
+    path = "/api/flow/v1/instances/resume",
+    tag = "实例",
+    summary = "恢复实例（运维闸）",
+    request_body(content = InstanceIdReq, description = "{id}"),
+    responses(
+        (status = 200, description = "统一信封 {code,msg,data}", body = ApiResp<Value>),
+    )
+)]
 pub async fn resume_instance(
     Json(req): Json<InstanceIdReq>,
 ) -> Result<Json<ApiResp<Value>>> {
@@ -2364,7 +2746,7 @@ pub async fn resume_instance(
 }
 
 /// 自由跳转（A7）请求体。
-#[derive(Deserialize)]
+#[derive(Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct JumpReq {
     /// 实例 id。
@@ -2376,6 +2758,16 @@ pub struct JumpReq {
 }
 
 /// POST /instances/jump —— 自由跳转（A7）：把实例令牌强制移到指定用户任务节点。
+#[utoipa::path(
+    post,
+    path = "/api/flow/v1/instances/jump",
+    tag = "实例",
+    summary = "自由跳转（令牌强制移到指定节点；运维闸）",
+    request_body(content = JumpReq, description = "{id, targetBpmnId, reason?}"),
+    responses(
+        (status = 200, description = "统一信封 {code,msg,data}", body = ApiResp<Value>),
+    )
+)]
 pub async fn jump_instance(
     Json(req): Json<JumpReq>,
 ) -> Result<Json<ApiResp<Value>>> {
@@ -2395,7 +2787,7 @@ pub async fn jump_instance(
 }
 
 /// 催办（A7）请求体。
-#[derive(Deserialize)]
+#[derive(Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct UrgeReq {
     /// 任务 id。
@@ -2409,6 +2801,16 @@ pub struct UrgeReq {
 }
 
 /// POST /tasks/urge —— 催办（A7）：对待办任务当前办理人发催办知会。
+#[utoipa::path(
+    post,
+    path = "/api/flow/v1/tasks/urge",
+    tag = "待办",
+    summary = "催办当前办理人",
+    request_body(content = UrgeReq, description = "{taskId, instanceId, fromUser?, message?}"),
+    responses(
+        (status = 200, description = "统一信封 {code,msg,data}", body = ApiResp<Value>),
+    )
+)]
 pub async fn urge_task(
     Json(req): Json<UrgeReq>,
 ) -> Result<Json<ApiResp<Value>>> {
@@ -2432,7 +2834,7 @@ pub async fn urge_task(
 }
 
 /// 相关消息（A4）请求体——外部系统投递消息唤醒等待中的流程。
-#[derive(Deserialize)]
+#[derive(Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct CorrelateReq {
     /// 消息名（对齐 BPMN message name / messageRef）。
@@ -2451,6 +2853,16 @@ pub struct CorrelateReq {
 /// 相关消息（A4）——外部系统回调唤醒停在消息中间捕获事件的流程。
 ///
 /// `POST /flow/messages/correlate`：按消息名 + (实例 id | 相关键) 定位等待令牌，merge 变量后继续。
+#[utoipa::path(
+    post,
+    path = "/api/flow/v1/messages/correlate",
+    tag = "待办",
+    summary = "相关消息（外部回调唤醒等待中的流程，A4）",
+    request_body(content = CorrelateReq, description = "{messageName, instanceId?, correlationKey?, variables?}"),
+    responses(
+        (status = 200, description = "统一信封 {code,msg,data}", body = ApiResp<Value>),
+    )
+)]
 pub async fn correlate_message(
     Json(req): Json<CorrelateReq>,
 ) -> Result<Json<ApiResp<Value>>> {
@@ -2481,6 +2893,16 @@ pub async fn correlate_message(
 /// **不参与多副本租约抢占**（R4.5 声明）：抢占只约束 auto-retry poller 的跨副本并发
 /// （防 delegate 副作用被多副本重复执行）；手动重试是人工语义、天然低频，走 store 层
 /// CAS 兜并发（冲突 409），且可能带着修好的绑定/变量——优先于自动重试合理。
+#[utoipa::path(
+    post,
+    path = "/api/flow/v1/instances/retry-incident",
+    tag = "实例",
+    summary = "重试 incident（异常令牌重激活）",
+    request_body(content = RetryIncidentReq, description = "{id, variables?}"),
+    responses(
+        (status = 200, description = "统一信封 {code,msg,data}", body = ApiResp<Value>),
+    )
+)]
 pub async fn retry_incident(
     Json(req): Json<RetryIncidentReq>,
 ) -> Result<Json<ApiResp<Value>>> {
@@ -2500,7 +2922,7 @@ pub async fn retry_incident(
 // ————————————————————— 实例迁移（A9）—————————————————————
 
 /// 实例迁移（A9）请求体（migrate 与 migrate/validate 共用）。
-#[derive(Deserialize)]
+#[derive(Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct MigrateReq {
     /// 待迁移实例 id。
@@ -2535,6 +2957,16 @@ fn migration_validation_json(v: &cmx_flow_engine::MigrationValidation) -> Value 
 }
 
 /// POST /instances/migrate/validate —— 校验迁移计划（A9 干运行）。返回违规明细，不改数据。
+#[utoipa::path(
+    post,
+    path = "/api/flow/v1/instances/migrate/validate",
+    tag = "实例",
+    summary = "迁移计划干运行校验（A9，不改数据）",
+    request_body(content = MigrateReq, description = "{instanceId, targetDefinitionKey, activityMappings?}"),
+    responses(
+        (status = 200, description = "统一信封 {code,msg,data}", body = ApiResp<Value>),
+    )
+)]
 pub async fn validate_migration(
     Json(req): Json<MigrateReq>,
 ) -> Result<Json<ApiResp<Value>>> {
@@ -2550,6 +2982,16 @@ pub async fn validate_migration(
 }
 
 /// POST /instances/migrate —— 执行实例迁移（A9）。校验通过则重写令牌位置 + 改定义指向。
+#[utoipa::path(
+    post,
+    path = "/api/flow/v1/instances/migrate",
+    tag = "实例",
+    summary = "执行实例迁移（A9：节点映射迁到新定义版本）",
+    request_body(content = MigrateReq, description = "{instanceId, targetDefinitionKey, activityMappings?}"),
+    responses(
+        (status = 200, description = "统一信封 {code,msg,data}", body = ApiResp<Value>),
+    )
+)]
 pub async fn migrate_instance(
     Json(req): Json<MigrateReq>,
 ) -> Result<Json<ApiResp<Value>>> {
@@ -2565,6 +3007,16 @@ pub async fn migrate_instance(
 
 
 /// POST /tasks/delegate —— 委派（M4.3）。
+#[utoipa::path(
+    post,
+    path = "/api/flow/v1/tasks/delegate",
+    tag = "待办",
+    summary = "委派",
+    request_body(content = TransferReq, description = "{taskId, instanceId, fromUser, toUser, reason?}"),
+    responses(
+        (status = 200, description = "统一信封 {code,msg,data}", body = ApiResp<Value>),
+    )
+)]
 pub async fn delegate_task(
     Json(req): Json<TransferReq>,
 ) -> Result<Json<ApiResp<Value>>> {
@@ -2590,7 +3042,7 @@ pub async fn delegate_task(
 }
 
 /// 加签请求（M4.3）。
-#[derive(Deserialize)]
+#[derive(Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct AddSignReq {
     /// 任务 id。
@@ -2613,6 +3065,16 @@ fn default_true() -> bool {
 }
 
 /// POST /tasks/addsign —— 加签（M4.3）。
+#[utoipa::path(
+    post,
+    path = "/api/flow/v1/tasks/addsign",
+    tag = "待办",
+    summary = "加签（前/后）",
+    request_body(content = AddSignReq, description = "{taskId, instanceId, fromUser, toUser, before?, reason?}"),
+    responses(
+        (status = 200, description = "统一信封 {code,msg,data}", body = ApiResp<Value>),
+    )
+)]
 pub async fn add_sign_task(
     Json(req): Json<AddSignReq>,
 ) -> Result<Json<ApiResp<Value>>> {
@@ -2639,7 +3101,7 @@ pub async fn add_sign_task(
 }
 
 /// 减签请求（P0/D5）。
-#[derive(Deserialize)]
+#[derive(Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct RemoveSignReq {
     /// 任务 id（加签链的根：原任务或链上任一任务）。
@@ -2658,6 +3120,16 @@ pub struct RemoveSignReq {
 ///
 /// 权限：操作人 = 服务端身份（或运维豁免）；坏委托令牌拒绝。作废的任务收
 /// task.canceled[remove_sign] 事件 + CANCELED 标记（在途已办列表「已作废」可见，D8）。
+#[utoipa::path(
+    post,
+    path = "/api/flow/v1/tasks/removesign",
+    tag = "任务",
+    summary = "减签（P0/D5：减某人+连带其下游，恢复被挂起任务；reason 必填）",
+    request_body(content = RemoveSignReq, description = "{taskId, instanceId, fromUser, toUser, reason}"),
+    responses(
+        (status = 200, description = "统一信封 {code,msg,data}", body = ApiResp<Value>),
+    )
+)]
 pub async fn remove_sign_task(
     Json(req): Json<RemoveSignReq>,
 ) -> Result<Json<ApiResp<Value>>> {
@@ -2686,7 +3158,7 @@ pub async fn remove_sign_task(
 // ————————————————————— F2：我的待办（跨实例） —————————————————————
 
 /// 我的待办查询请求（POST body；原 Query 参数收编）。
-#[derive(Deserialize)]
+#[derive(Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct MyTasksQuery {
     /// 办理人 user_id（F3 应来自登录态；F2 允许显式传值便于 curl 验证）。
@@ -2728,6 +3200,16 @@ impl MyTasksQuery {
 ///
 /// formKey/formMode 靠 (definition_key, node_bpmn_id) 反查内存定义得来（不冗余进任务表）；
 /// bizTable/bizId 从实例变量投影（F1 塞入）。数据源走已有复合索引。
+#[utoipa::path(
+    post,
+    path = "/api/flow/v1/tasks/my",
+    tag = "待办",
+    summary = "我的待办（todo/claimable/all，跨实例聚合）",
+    request_body(content = MyTasksQuery, description = "{assignee, kind?(todo|claimable|all), keyword?, definitionKey?, nodeBpmnId?, page?, pageSize?}"),
+    responses(
+        (status = 200, description = "统一信封 {code,msg,data}", body = ApiResp<Value>),
+    )
+)]
 pub async fn get_my_tasks(
     Json(q): Json<MyTasksQuery>,
 ) -> Result<Json<ApiResp<Value>>> {
@@ -2889,7 +3371,7 @@ pub async fn form_map_pub(rt: &FlowRuntime, rows: &[crate::biz_link::RawTodo]) -
 }
 
 /// 分页列表通用请求体（我发起的/抄送我的/我已办共用；原 Query 参数收编为 POST body）。
-#[derive(Deserialize)]
+#[derive(Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ListQuery {
     #[serde(default)]
@@ -2986,6 +3468,16 @@ async fn page_resp(
 }
 
 /// 我发起的（分页过滤）。
+#[utoipa::path(
+    post,
+    path = "/api/flow/v1/todos/initiated",
+    tag = "待办",
+    summary = "我发起的（分页）",
+    request_body(content = ListQuery, description = "{user?, keyword?, definitionKey?, nodeBpmnId?, state?, page?, pageSize?}"),
+    responses(
+        (status = 200, description = "统一信封 {code,msg,data}", body = ApiResp<Value>),
+    )
+)]
 pub async fn get_initiated(
     Json(q): Json<ListQuery>,
 ) -> Result<Json<ApiResp<Value>>> {
@@ -3003,6 +3495,16 @@ pub async fn get_initiated(
 }
 
 /// 抄送我的（分页过滤）。
+#[utoipa::path(
+    post,
+    path = "/api/flow/v1/todos/cc",
+    tag = "待办",
+    summary = "抄送我的（分页）",
+    request_body(content = ListQuery, description = "{user?, keyword?, definitionKey?, nodeBpmnId?, state?, page?, pageSize?}"),
+    responses(
+        (status = 200, description = "统一信封 {code,msg,data}", body = ApiResp<Value>),
+    )
+)]
 pub async fn get_cc_todos(
     Json(q): Json<ListQuery>,
 ) -> Result<Json<ApiResp<Value>>> {
@@ -3017,6 +3519,16 @@ pub async fn get_cc_todos(
 }
 
 /// 我已办（历史任务，分页过滤）。
+#[utoipa::path(
+    post,
+    path = "/api/flow/v1/todos/done",
+    tag = "待办",
+    summary = "我已办（分页）",
+    request_body(content = ListQuery, description = "{user?, keyword?, definitionKey?, nodeBpmnId?, state?, page?, pageSize?}"),
+    responses(
+        (status = 200, description = "统一信封 {code,msg,data}", body = ApiResp<Value>),
+    )
+)]
 pub async fn get_done_todos(
     Json(q): Json<ListQuery>,
 ) -> Result<Json<ApiResp<Value>>> {
@@ -3032,6 +3544,16 @@ pub async fn get_done_todos(
 
 /// 过滤选项源：流程下拉（已有实例的定义）+ 已装载定义（含名称/节点）。
 /// R4.1：只列各 key 的 active 版本（注册表含在跑 pin 的历史版本，下拉不重复出）。
+#[utoipa::path(
+    post,
+    path = "/api/flow/v1/todos/filters",
+    tag = "待办",
+    summary = "待办中心筛选器选项（定义/状态聚合）",
+    request_body(content = Value, description = "无请求体（可省略 body）"),
+    responses(
+        (status = 200, description = "统一信封 {code,msg,data}", body = ApiResp<Value>),
+    )
+)]
 pub async fn get_todo_filters(
 ) -> Result<Json<ApiResp<Value>>> {
     let rt = flow().await?;
@@ -3056,6 +3578,16 @@ pub async fn get_todo_filters(
 // ————————————————————— 抄送 / 定时器 / 用户 —————————————————————
 
 /// 手动「立即检查到期定时器」（M2.5）。
+#[utoipa::path(
+    post,
+    path = "/api/flow/v1/timers/trigger",
+    tag = "实例",
+    summary = "手动立即检查到期定时器（M2.5）",
+    request_body(content = Value, description = "无请求体（可省略 body）"),
+    responses(
+        (status = 200, description = "统一信封 {code,msg,data}", body = ApiResp<Value>),
+    )
+)]
 pub async fn trigger_timers(
 ) -> Result<Json<ApiResp<Value>>> {
     let rt = flow().await?;
@@ -3083,7 +3615,7 @@ pub async fn trigger_timers(
 // ————————————————————— 外部 worker：异步 Job 执行器（P1）—————————————————————
 
 /// 作业抢占请求。
-#[derive(Deserialize)]
+#[derive(Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct AcquireAsyncReq {
     /// worker 唯一标识（锁持有者；崩溃后锁到期可被他人重抢）。
@@ -3109,6 +3641,16 @@ fn default_acquire_limit() -> usize {
 ///
 /// SKIP LOCKED 集群安全：多 worker 并发抢占拿到互不相交的作业集。`topic` 省略 = 进程内作业，
 /// 给定 = 该 topic 外部作业。返回每个作业的令牌坐标 + delegate/topic + 实例变量快照。
+#[utoipa::path(
+    post,
+    path = "/api/flow/v1/async-jobs/acquire",
+    tag = "异步作业",
+    summary = "worker 抢占一批异步作业（SKIP LOCKED 集群安全）",
+    request_body(content = AcquireAsyncReq, description = "{workerId, topic?, lockSecs?, limit?}"),
+    responses(
+        (status = 200, description = "统一信封 {code,msg,data}", body = ApiResp<Value>),
+    )
+)]
 pub async fn acquire_async_jobs(
     Json(req): Json<AcquireAsyncReq>,
 ) -> Result<Json<ApiResp<Value>>> {
@@ -3151,6 +3693,16 @@ pub async fn acquire_async_jobs(
 ///
 /// 与 `/async-jobs/acquire` 同实现，但**要求 topic 非空**（外部 worker 语义必须指定主题）。
 /// 语义清晰的专用端点——外部集成方按 `flowable:type="external-worker"` 的 topic 订阅拉取。
+#[utoipa::path(
+    post,
+    path = "/api/flow/v1/external-worker/jobs/acquire",
+    tag = "异步作业",
+    summary = "外部 Worker 按 topic 拉取（A7；topic 必传）",
+    request_body(content = AcquireAsyncReq, description = "{workerId, topic, lockSecs?, limit?}"),
+    responses(
+        (status = 200, description = "统一信封 {code,msg,data}", body = ApiResp<Value>),
+    )
+)]
 pub async fn acquire_external_worker_jobs(
     Json(req): Json<AcquireAsyncReq>,
 ) -> Result<Json<ApiResp<Value>>> {
@@ -3192,7 +3744,7 @@ pub async fn acquire_external_worker_jobs(
 }
 
 /// 作业完成回调请求。
-#[derive(Deserialize)]
+#[derive(Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct CompleteAsyncReq {
     /// 异步作业 id。
@@ -3204,6 +3756,16 @@ pub struct CompleteAsyncReq {
 
 /// 外部 worker 完成一个异步作业（P1）：`POST /async-jobs/complete`（body: {jobId, variables?}）。
 /// 引擎删作业、合并变量、把令牌从 WaitingAsync 转 Active 沿出边推进。
+#[utoipa::path(
+    post,
+    path = "/api/flow/v1/async-jobs/complete",
+    tag = "异步作业",
+    summary = "作业完成回调（写回变量，推进令牌）",
+    request_body(content = CompleteAsyncReq, description = "{jobId, variables?}"),
+    responses(
+        (status = 200, description = "统一信封 {code,msg,data}", body = ApiResp<Value>),
+    )
+)]
 pub async fn complete_async_job(
     Json(req): Json<CompleteAsyncReq>,
 ) -> Result<Json<ApiResp<Value>>> {
@@ -3232,7 +3794,7 @@ pub async fn complete_async_job(
 }
 
 /// 作业失败回调请求。
-#[derive(Deserialize)]
+#[derive(Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct FailAsyncReq {
     /// 异步作业 id。
@@ -3245,6 +3807,16 @@ pub struct FailAsyncReq {
 /// 外部 worker 标记一个异步作业失败（P1）：`POST /async-jobs/fail`（body: {jobId, error?}）。
 /// 重试次数 -1 并释放锁（可被重抢）；耗尽则令牌转 Incident（可经 retry-incident 重发）。
 /// 返回 `retryable`：true = 仍可重试，false = 已耗尽死信。
+#[utoipa::path(
+    post,
+    path = "/api/flow/v1/async-jobs/fail",
+    tag = "异步作业",
+    summary = "作业失败回调（重试-1；耗尽转 Incident）",
+    request_body(content = FailAsyncReq, description = "{jobId, error?}"),
+    responses(
+        (status = 200, description = "统一信封 {code,msg,data}", body = ApiResp<Value>),
+    )
+)]
 pub async fn fail_async_job(
     Json(req): Json<FailAsyncReq>,
 ) -> Result<Json<ApiResp<Value>>> {
@@ -3263,6 +3835,16 @@ pub async fn fail_async_job(
 // ————————————————————— 死信队列（P2）—————————————————————
 
 /// 列出死信作业（P2 运维台）：`POST /dead-letter-jobs/list`（无参，上限 200 条）。
+#[utoipa::path(
+    post,
+    path = "/api/flow/v1/dead-letter-jobs/list",
+    tag = "异步作业",
+    summary = "死信作业列表（上限 200）",
+    request_body(content = Value, description = "无请求体（可省略 body）"),
+    responses(
+        (status = 200, description = "统一信封 {code,msg,data}", body = ApiResp<Value>),
+    )
+)]
 pub async fn list_dead_letter_jobs() -> Result<Json<ApiResp<Value>>> {
     let rt = flow().await?;
     let jobs = rt
@@ -3292,7 +3874,7 @@ pub async fn list_dead_letter_jobs() -> Result<Json<ApiResp<Value>>> {
 }
 
 /// 作业 id 定位请求（死信重投/丢弃、异步作业回调已并入各自 Req，此结构供纯 id 端点共用）。
-#[derive(Deserialize)]
+#[derive(Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct JobIdReq {
     /// 异步作业 id。
@@ -3301,6 +3883,16 @@ pub struct JobIdReq {
 
 /// 重投一条死信作业（P2）：`POST /dead-letter-jobs/retry`（body: {jobId}）。
 /// 重建 AsyncJob + 令牌回 WaitingAsync + 删死信行；worker 下一轮重抢执行。
+#[utoipa::path(
+    post,
+    path = "/api/flow/v1/dead-letter-jobs/retry",
+    tag = "异步作业",
+    summary = "重投一条死信作业（运维闸）",
+    request_body(content = JobIdReq, description = "{jobId}"),
+    responses(
+        (status = 200, description = "统一信封 {code,msg,data}", body = ApiResp<Value>),
+    )
+)]
 pub async fn retry_dead_letter_job(Json(req): Json<JobIdReq>) -> Result<Json<ApiResp<Value>>> {
     let job_id = req.job_id.clone();
     // X2-7：死信重投重建作业推进实例——运维处置闸。
@@ -3315,6 +3907,16 @@ pub async fn retry_dead_letter_job(Json(req): Json<JobIdReq>) -> Result<Json<Api
 }
 
 /// 丢弃一条死信作业（P2）：`POST /dead-letter-jobs/discard`（body: {jobId}）。令牌保持 Incident。
+#[utoipa::path(
+    post,
+    path = "/api/flow/v1/dead-letter-jobs/discard",
+    tag = "异步作业",
+    summary = "丢弃一条死信作业（令牌保持 Incident；运维闸）",
+    request_body(content = JobIdReq, description = "{jobId}"),
+    responses(
+        (status = 200, description = "统一信封 {code,msg,data}", body = ApiResp<Value>),
+    )
+)]
 pub async fn discard_dead_letter_job(Json(req): Json<JobIdReq>) -> Result<Json<ApiResp<Value>>> {
     let job_id = req.job_id.clone();
     ensure_ops_access("死信丢弃")?;
@@ -3330,6 +3932,16 @@ pub async fn discard_dead_letter_job(Json(req): Json<JobIdReq>) -> Result<Json<A
 
 /// 某实例的活动历史（A6 运维台/SLA）：`POST /instances/activities`（body: {id}）。
 /// 每条 = 令牌在一个节点的停留时段（enter/exit/duration + 类型/办理人），按进入时刻升序。
+#[utoipa::path(
+    post,
+    path = "/api/flow/v1/instances/activities",
+    tag = "实例",
+    summary = "活动历史（A6：节点停留时段，升序）",
+    request_body(content = InstanceIdReq, description = "{id}"),
+    responses(
+        (status = 200, description = "统一信封 {code,msg,data}", body = ApiResp<Value>),
+    )
+)]
 pub async fn get_instance_activities(
     Json(req): Json<InstanceIdReq>,
 ) -> Result<Json<ApiResp<Value>>> {
@@ -3363,7 +3975,7 @@ pub async fn get_instance_activities(
 }
 
 /// 用户查询请求（004 收敛：keyword 搜索 + 行数上限，防全量通讯录枚举）。
-#[derive(Deserialize)]
+#[derive(Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct UsersQuery {
     /// 按用户名/昵称模糊搜索（可空 = 返回前 limit 条）。
@@ -3376,6 +3988,16 @@ pub struct UsersQuery {
 
 /// 列出 IAM 库用户（id → 昵称/用户名），供前端把候选人 id 显示成友好名字。
 /// 004 收敛：不再无条件全量吐 200 条——keyword 过滤 + 默认 LIMIT 50。
+#[utoipa::path(
+    post,
+    path = "/api/flow/v1/users",
+    tag = "待办",
+    summary = "IAM 用户搜索（keyword + limit，防通讯录枚举）",
+    request_body(content = UsersQuery, description = "{keyword?, limit?}"),
+    responses(
+        (status = 200, description = "统一信封 {code,msg,data}", body = ApiResp<Value>),
+    )
+)]
 pub async fn list_users(
     Json(q): Json<UsersQuery>,
 ) -> Result<Json<ApiResp<Value>>> {
@@ -3435,7 +4057,7 @@ pub async fn list_users(
 }
 
 /// 抄送列表请求。
-#[derive(Deserialize)]
+#[derive(Deserialize, utoipa::ToSchema)]
 pub struct CcQuery {
     /// 接收人 user_id（服务端身份优先）。
     user: String,
@@ -3445,6 +4067,16 @@ pub struct CcQuery {
 }
 
 /// POST /cc —— 「抄送我的」列表（M4.2）。
+#[utoipa::path(
+    post,
+    path = "/api/flow/v1/cc",
+    tag = "待办",
+    summary = "抄送我的列表（unread 过滤）",
+    request_body(content = CcQuery, description = "{user, unread?}"),
+    responses(
+        (status = 200, description = "统一信封 {code,msg,data}", body = ApiResp<Value>),
+    )
+)]
 pub async fn list_cc(
     Json(q): Json<CcQuery>,
 ) -> Result<Json<ApiResp<Value>>> {
@@ -3476,7 +4108,7 @@ pub async fn list_cc(
 }
 
 /// 抄送 id 定位请求。
-#[derive(Deserialize)]
+#[derive(Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct CcIdReq {
     /// 抄送行 id。
@@ -3484,6 +4116,16 @@ pub struct CcIdReq {
 }
 
 /// POST /cc/read —— 标记一条抄送已读（M4.2）。
+#[utoipa::path(
+    post,
+    path = "/api/flow/v1/cc/read",
+    tag = "待办",
+    summary = "标记一条抄送已读",
+    request_body(content = CcIdReq, description = "{ccId}"),
+    responses(
+        (status = 200, description = "统一信封 {code,msg,data}", body = ApiResp<Value>),
+    )
+)]
 pub async fn mark_cc_read(
     Json(req): Json<CcIdReq>,
 ) -> Result<Json<ApiResp<Value>>> {
@@ -3508,6 +4150,16 @@ pub async fn mark_cc_read(
 // ————————————————————— 子流程路由（绑定管理 + 维度） —————————————————————
 
 /// POST /orgs —— 组织树（设计器组织维度选择器）。扁平表 + path，前端建树（无参）。
+#[utoipa::path(
+    post,
+    path = "/api/flow/v1/orgs",
+    tag = "子流程路由",
+    summary = "组织树（设计器维度选择器）",
+    request_body(content = Value, description = "无请求体（可省略 body）"),
+    responses(
+        (status = 200, description = "统一信封 {code,msg,data}", body = ApiResp<Value>),
+    )
+)]
 pub async fn list_orgs(
 ) -> Result<Json<ApiResp<Value>>> {
     let rt = flow().await?;
@@ -3528,6 +4180,16 @@ pub async fn list_orgs(
 
 /// 列可选路由维度（RD2）：内建「组织机构(org)」+ 运行时已注册的自分级维度字典。
 /// 前端维度选择器数据源；org 置顶（推荐默认，向后兼容）。
+#[utoipa::path(
+    post,
+    path = "/api/flow/v1/dimensions",
+    tag = "子流程路由",
+    summary = "可选路由维度（内建 org + 注册维度）",
+    request_body(content = Value, description = "无请求体（可省略 body）"),
+    responses(
+        (status = 200, description = "统一信封 {code,msg,data}", body = ApiResp<Value>),
+    )
+)]
 pub async fn list_dimensions() -> Result<Json<ApiResp<Value>>> {
     // POST /dimensions（无参）。
     let rt = flow().await?;
@@ -3544,7 +4206,7 @@ pub async fn list_dimensions() -> Result<Json<ApiResp<Value>>> {
 }
 
 /// 维度 key 定位请求。
-#[derive(Deserialize)]
+#[derive(Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct DimEntriesReq {
     /// 路由维度 key（org / 注册的自定义维度）。
@@ -3553,6 +4215,16 @@ pub struct DimEntriesReq {
 
 /// POST /dimensions/entries —— 列某维度字典的条目（RD2，维度条目选择器）。
 /// org → 组织树；其余 → 按注册的 DimSpec 直读。
+#[utoipa::path(
+    post,
+    path = "/api/flow/v1/dimensions/entries",
+    tag = "子流程路由",
+    summary = "某维度条目列表（维度值选择器）",
+    request_body(content = DimEntriesReq, description = "{dimKey}"),
+    responses(
+        (status = 200, description = "统一信封 {code,msg,data}", body = ApiResp<Value>),
+    )
+)]
 pub async fn list_dimension_entries(
     Json(req): Json<DimEntriesReq>,
 ) -> Result<Json<ApiResp<Value>>> {
@@ -3579,7 +4251,7 @@ pub async fn list_dimension_entries(
 }
 
 /// 子流程绑定列表请求。
-#[derive(Deserialize)]
+#[derive(Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct SubflowBindingsReq {
     /// 逻辑子流程 key（= callActivity cmx:calledKey）。
@@ -3587,6 +4259,16 @@ pub struct SubflowBindingsReq {
 }
 
 /// POST /subflow-bindings/list —— 列某逻辑子流程 key 的全部维度绑定（含默认兜底），带维度取值展示名。
+#[utoipa::path(
+    post,
+    path = "/api/flow/v1/subflow-bindings/list",
+    tag = "子流程路由",
+    summary = "某逻辑子流程 key 的全部维度绑定",
+    request_body(content = SubflowBindingsReq, description = "{calledKey}"),
+    responses(
+        (status = 200, description = "统一信封 {code,msg,data}", body = ApiResp<Value>),
+    )
+)]
 pub async fn list_subflow_bindings(
     Json(req): Json<SubflowBindingsReq>,
 ) -> Result<Json<ApiResp<Value>>> {
@@ -3621,7 +4303,7 @@ fn binding_view(b: &cmx_flow_store_pg::SubflowBinding) -> Value {
 }
 
 /// upsert 绑定请求。dimValue 为空/缺省 = 该维度默认兜底绑定。兼容旧 orgId 字段。
-#[derive(Deserialize)]
+#[derive(Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct UpsertBindingReq {
     /// 逻辑子流程 key（= callActivity cmx:calledKey）。
@@ -3645,6 +4327,16 @@ pub struct UpsertBindingReq {
 
 /// POST /subflow-bindings/save —— upsert 一条维度绑定（同 called_key+dim_key+dim_value 视为一条）。
 /// id 派生自三元组（幂等）。
+#[utoipa::path(
+    post,
+    path = "/api/flow/v1/subflow-bindings/save",
+    tag = "子流程路由",
+    summary = "upsert 维度绑定（called_key+dim_key+dim_value 幂等）",
+    request_body(content = UpsertBindingReq, description = "{calledKey, dimKey?, dimValue?, orgId?, targetKey, enabled?, remark?}"),
+    responses(
+        (status = 200, description = "统一信封 {code,msg,data}", body = ApiResp<Value>),
+    )
+)]
 pub async fn upsert_subflow_binding(
     Json(req): Json<UpsertBindingReq>,
 ) -> Result<Json<ApiResp<Value>>> {
@@ -3689,13 +4381,23 @@ fn binding_id(called_key: &str, dim_key: &str, dim_value: Option<&str>) -> Strin
 }
 
 /// 绑定删除请求。
-#[derive(Deserialize)]
+#[derive(Deserialize, utoipa::ToSchema)]
 pub struct BindingIdReq {
     /// 绑定 id（sb_ 前缀派生散列）。
     id: String,
 }
 
 /// POST /subflow-bindings/delete —— 删除一条绑定（按 id）。
+#[utoipa::path(
+    post,
+    path = "/api/flow/v1/subflow-bindings/delete",
+    tag = "子流程路由",
+    summary = "删除一条绑定（运维闸）",
+    request_body(content = BindingIdReq, description = "{id}"),
+    responses(
+        (status = 200, description = "统一信封 {code,msg,data}", body = ApiResp<Value>),
+    )
+)]
 pub async fn delete_subflow_binding(
     Json(req): Json<BindingIdReq>,
 ) -> Result<Json<ApiResp<Value>>> {
